@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = "==3.11.*"
 
 [[package]]
@@ -343,8 +343,9 @@ wheels = [
 
 [[package]]
 name = "led-matrix-controller"
-version = "1.13.1"
+version = "1.14.0"
 source = { virtual = "." }
+default-groups = ["dev", "test"]
 dependencies = [
     { name = "aiohttp" },
     { name = "numpy" },
