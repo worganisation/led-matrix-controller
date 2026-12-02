@@ -295,6 +295,7 @@ class Matrix:
         self._free_canvases: Queue[mtrx.Canvas] = Queue(maxsize=3)
         dynamic_canvases = (self.canvas, self.new_canvas(), self.new_canvas())
         self._dynamic_canvas_ids = {id(canvas) for canvas in dynamic_canvases}
+        self._displayed_canvas: mtrx.Canvas | None = None
         for canvas in dynamic_canvases:
             self._free_canvases.put_nowait(canvas)
         self._render_thread = Thread(
@@ -402,9 +403,11 @@ class Matrix:
             try:
                 # Try to get next frame (non-blocking with timeout)
                 canvas = self._render_queue.get(timeout=0.1)
-                self.canvas = self.matrix.SwapOnVSync(canvas)
-                if id(self.canvas) in self._dynamic_canvas_ids:
-                    self._free_canvases.put_nowait(self.canvas)
+                self.matrix.SwapOnVSync(canvas)
+                previous = self._displayed_canvas
+                self._displayed_canvas = canvas
+                if previous is not None and id(previous) in self._dynamic_canvas_ids:
+                    self._free_canvases.put_nowait(previous)
 
                 self.tick += 1
 
@@ -699,7 +702,13 @@ class Matrix:
                 LOGGER.info("Started new content thread")
 
     def clear_matrix(self) -> None:
-        """Clear the matrix."""
+        """Clear the display and wait for the rendering thread to display it.
+
+        Raises:
+            Empty: The renderer did not return a free canvas within one second.
+            Full: The renderer did not consume its queued frames within one second.
+            TimeoutError: The clear frame was not displayed within one second.
+        """
         if self.current_content is not None:
             LOGGER.warning(
                 "Clearing matrix with content %r still active at priority %f",
@@ -708,9 +717,15 @@ class Matrix:
             )
         self.current_content = None
 
-        canvas = self._free_canvases.get()
+        canvas = self._free_canvases.get(timeout=1)
         canvas.Clear()
-        self._render_queue.put(canvas)
+        self._render_queue.put(canvas, timeout=1)
+        with self.tick_condition:
+            if not self.tick_condition.wait_for(
+                lambda: self._displayed_canvas is canvas,
+                timeout=1,
+            ):
+                raise TimeoutError("The rendering thread did not clear the display")
 
         LOGGER.info("Matrix cleared")
 
