@@ -9,7 +9,9 @@ import time
 from contextlib import contextmanager
 from os import getenv
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from threading import Lock
+from typing import TYPE_CHECKING
+from collections import deque
 
 from wg_utilities.loggers import get_streaming_logger
 
@@ -30,36 +32,49 @@ class TimingStats:
 
     def __init__(self) -> None:
         """Initialize timing statistics."""
-        self.timings: dict[str, list[float]] = {}
-        self.counts: dict[str, int] = {}
+        self.timings: dict[str, deque[float]] = {}
+        self._lock = Lock()
 
     def record(self, operation: str, duration: float) -> None:
-        """Record a timing for an operation."""
-        if operation not in self.timings:
-            self.timings[operation] = []
-            self.counts[operation] = 0
-        self.timings[operation].append(duration)
-        self.counts[operation] += 1
+        """Append a duration to the operation's bounded sample window.
 
-    def get_stats(self) -> dict[str, Any]:
-        """Get statistics for all operations."""
-        stats = {}
-        for operation, durations in self.timings.items():
-            if durations:
-                stats[operation] = {
-                    "count": self.counts[operation],
-                    "total": sum(durations),
-                    "mean": sum(durations) / len(durations),
-                    "min": min(durations),
-                    "max": max(durations),
-                    "p50": sorted(durations)[len(durations) // 2] if durations else 0,
-                    "p95": sorted(durations)[int(len(durations) * 0.95)]
-                    if durations
-                    else 0,
-                    "p99": sorted(durations)[int(len(durations) * 0.99)]
-                    if durations
-                    else 0,
-                }
+        Args:
+            operation: Fixed instrumentation name.
+            duration: Elapsed time in seconds.
+        """
+        with self._lock:
+            if operation not in self.timings:
+                self.timings[operation] = deque(maxlen=1024)
+
+            self.timings[operation].append(duration)
+
+    def get_stats(self) -> dict[str, dict[str, int | float]]:
+        """Summarize the most recent 1,024 samples per operation.
+
+        Returns:
+            Counts, durations and percentiles for each bounded sample window.
+        """
+        with self._lock:
+            snapshot = {name: sorted(values) for name, values in self.timings.items()}
+
+        stats: dict[str, dict[str, int | float]] = {}
+        for operation, durations in snapshot.items():
+            if not durations:
+                continue
+
+            count = len(durations)
+            total = sum(durations)
+            stats[operation] = {
+                "count": count,
+                "total": total,
+                "mean": total / count,
+                "min": durations[0],
+                "max": durations[-1],
+                "p50": durations[count // 2],
+                "p95": durations[int(count * 0.95)],
+                "p99": durations[int(count * 0.99)],
+            }
+
         return stats
 
     def save(self, filepath: Path) -> None:

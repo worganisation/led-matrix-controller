@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
 from json import dumps
 from queue import Empty, Full, PriorityQueue, Queue
 from threading import Condition, Thread
@@ -293,12 +292,16 @@ class Matrix:
 
         # Render queue for double buffering (maxsize=2 allows next frame to be ready)
         self._render_queue: Queue[mtrx.Canvas] = Queue(maxsize=2)
+        self._free_canvases: Queue[mtrx.Canvas] = Queue(maxsize=3)
+        dynamic_canvases = (self.canvas, self.new_canvas(), self.new_canvas())
+        self._dynamic_canvas_ids = {id(canvas) for canvas in dynamic_canvases}
+        for canvas in dynamic_canvases:
+            self._free_canvases.put_nowait(canvas)
         self._render_thread = Thread(
             target=self._render_loop,
-            daemon=False,
+            daemon=True,
             name="render",
         )
-        self._render_thread.start()
 
         # Setting via property to trigger MQTT update
         self.current_content: ContentBase[GridView] | ContentBase[mtrx.Canvas] | None = (
@@ -309,6 +312,7 @@ class Matrix:
         self.tick_condition = Condition()
 
         self.array = self.zeros(dtype=np.uint8)
+        self._render_thread.start()
 
     def _attempt_combination(
         self,
@@ -399,6 +403,9 @@ class Matrix:
                 # Try to get next frame (non-blocking with timeout)
                 canvas = self._render_queue.get(timeout=0.1)
                 self.canvas = self.matrix.SwapOnVSync(canvas)
+                if id(self.canvas) in self._dynamic_canvas_ids:
+                    self._free_canvases.put_nowait(self.canvas)
+
                 self.tick += 1
 
                 # Notify waiting threads (for transitions)
@@ -406,14 +413,7 @@ class Matrix:
                 self.tick_condition.notify_all()
                 self.tick_condition.release()
             except Empty:
-                # No frame ready, swap current canvas to maintain timing
-                # This prevents the display from freezing if content generation is slow
-                self.canvas = self.matrix.SwapOnVSync(self.canvas)
-                self.tick += 1
-
-                self.tick_condition.acquire()
-                self.tick_condition.notify_all()
-                self.tick_condition.release()
+                continue
 
     def _content_loop(self) -> None:
         """Loop through the content queue."""
@@ -708,18 +708,9 @@ class Matrix:
             )
         self.current_content = None
 
-        self.canvas.Clear()
-        # Enqueue cleared canvas for rendering
-        try:
-            self._render_queue.put_nowait(self.canvas)
-        except Full:
-            # Queue full, but we want to clear, so clear the queue and add
-            while not self._render_queue.empty():
-                try:
-                    self._render_queue.get_nowait()
-                except Empty:
-                    break
-            self._render_queue.put_nowait(self.canvas)
+        canvas = self._free_canvases.get()
+        canvas.Clear()
+        self._render_queue.put(canvas)
 
         LOGGER.info("Matrix cleared")
 
@@ -801,24 +792,36 @@ class Matrix:
                 # Extract RGB channels (drop alpha channel) - this is a view, no copy
                 # Create Image directly - avoids .convert("RGB") call by using RGB mode from start
                 rgb_array = self.array[..., :3].astype(np.uint8, copy=False)
-                self.canvas.SetImage(Image.fromarray(rgb_array, mode="RGB"))
+                canvas = self._free_canvases.get()
+                try:
+                    canvas.SetImage(Image.fromarray(rgb_array, mode="RGB"))
+                except Exception:
+                    self._free_canvases.put_nowait(canvas)
+                    raise
 
             # Enqueue instead of swapping directly
             # For DynamicContent, we use non-blocking to prevent stalling frame generation
             # If queue is full, skip this frame (better than blocking the content thread)
             # This is acceptable for DynamicContent since frames are generated continuously
-            with time_operation("set_image_swap_canvas.queue_put"), suppress(Full):
-                self._render_queue.put_nowait(self.canvas)
+            with time_operation("set_image_swap_canvas.queue_put"):
+                try:
+                    self._render_queue.put_nowait(canvas)
+                except Full:
+                    self._free_canvases.put_nowait(canvas)
 
     def swap_canvas(self, content: mtrx.Canvas | None = None, /) -> None:
-        """Update the content of the canvas and increment the tick count."""
-        self.canvas = self.matrix.SwapOnVSync(content or self.canvas)
+        """Queue a producer-owned canvas for the rendering thread.
 
-        self.tick += 1
+        Args:
+            content: Immutable prepared canvas to display.
 
-        self.tick_condition.acquire(timeout=const.TICK_LENGTH)
-        self.tick_condition.notify_all()
-        self.tick_condition.release()
+        Raises:
+            ValueError: No prepared canvas was supplied.
+        """
+        if content is None:
+            raise ValueError("A producer-owned canvas is required")
+
+        self._render_queue.put(content)
 
     def zeros(self, *, dtype: DTypeLike = np.int_) -> NDArray[Any]:
         """Return a grid of zeros."""
@@ -867,11 +870,6 @@ class Matrix:
 
         LOGGER.debug("Set brightness to %s (%i)", value, self.tick)
 
-        # If there is no content playing, enqueue canvas to update the brightness
-        # Otherwise the brightness will be updated on each tick anyway
-        if self.current_content is None or self.current_content.is_sleeping:
-            with suppress(Full):
-                self._render_queue.put_nowait(self.canvas)
 
     @property
     def current_content(self) -> ContentBase[Any] | None:
