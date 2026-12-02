@@ -231,7 +231,7 @@ class Snake(Automaton):
             while (
                 actual_food_count := (
                     food_locs := np.argwhere(self.pixels == State.FOOD.state)
-                ).size
+                ).shape[0]
             ) > 0:
                 self.pixels[tuple(food_locs[const.RNG.integers(food_locs.shape[0])])] = (
                     State.NULL.state
