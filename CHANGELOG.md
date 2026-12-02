@@ -2,6 +2,148 @@
 
 <!-- version list -->
 
+## v1.14.0 (2026-11-29)
+
+### Bug Fixes
+
+- Bound the artwork draw origin on every frame
+  ([#367](https://github.com/worganisation/led-matrix-controller/pull/367),
+  [`52fb271`](https://github.com/worganisation/led-matrix-controller/commit/52fb271e5fa0815b3e2f36430176131a22154b3f))
+
+- Keep the idle matrix blank on brightness changes
+  ([#566](https://github.com/worganisation/led-matrix-controller/pull/566),
+  [`ffea734`](https://github.com/worganisation/led-matrix-controller/commit/ffea73489b6fa3b819334f9d8b33c92465b20fe3))
+
+- **ci**: Use the supported Python 3.11 image
+  ([#561](https://github.com/worganisation/led-matrix-controller/pull/561),
+  [`b93989f`](https://github.com/worganisation/led-matrix-controller/commit/b93989f19c783e8f518df3428aaa9485b1970b61))
+
+- **deps**: Update dependency pillow to v12 [security]
+  ([#539](https://github.com/worganisation/led-matrix-controller/pull/539),
+  [`9c8ae22`](https://github.com/worganisation/led-matrix-controller/commit/9c8ae226c2d72ac78bf93e435df8969a4a02fa76))
+
+- **types**: Use the typed emulator imports
+  ([#559](https://github.com/worganisation/led-matrix-controller/pull/559),
+  [`e7aa5c5`](https://github.com/worganisation/led-matrix-controller/commit/e7aa5c588165582dc42ac2cf649e19e448b55d48))
+
+### Chores
+
+- Sync GCF 0.11.1 workflows
+  ([#565](https://github.com/worganisation/led-matrix-controller/pull/565),
+  [`166ef9d`](https://github.com/worganisation/led-matrix-controller/commit/166ef9d32953c1119cd998c77b87d82b840eb761))
+
+- **deps**: Bump the uv-security-dependencies group across 1 directory with 2 updates
+  ([#557](https://github.com/worganisation/led-matrix-controller/pull/557),
+  [`acc6996`](https://github.com/worganisation/led-matrix-controller/commit/acc699673a5eb669435177c639f5a9915a754967))
+
+- **deps**: Update dependency certifi to v2026.10.18 [security]
+  ([#562](https://github.com/worganisation/led-matrix-controller/pull/562),
+  [`a47f0b2`](https://github.com/worganisation/led-matrix-controller/commit/a47f0b25505cd2ece3df86b6deea01da14016353))
+
+- **deps**: Update dependency rgbmatrixemulator to >=0.20.0,<0.21.0
+  ([#559](https://github.com/worganisation/led-matrix-controller/pull/559),
+  [`e7aa5c5`](https://github.com/worganisation/led-matrix-controller/commit/e7aa5c588165582dc42ac2cf649e19e448b55d48))
+
+- **deps**: Update dependency tornado to v6.6.1 [security]
+  ([#563](https://github.com/worganisation/led-matrix-controller/pull/563),
+  [`e3137fc`](https://github.com/worganisation/led-matrix-controller/commit/e3137fc430a370c41c34a28cd537a1a968fed330))
+
+- **deps**: Update github actions
+  ([#561](https://github.com/worganisation/led-matrix-controller/pull/561),
+  [`b93989f`](https://github.com/worganisation/led-matrix-controller/commit/b93989f19c783e8f518df3428aaa9485b1970b61))
+
+- **sync**: Pin github-config-files workflows to 0.11.0
+  ([#564](https://github.com/worganisation/led-matrix-controller/pull/564),
+  [`045ce1e`](https://github.com/worganisation/led-matrix-controller/commit/045ce1e40803165c2ba1a2b0c47f6758492c9dc9))
+
+- **sync**: Pin github-config-files workflows to 0.12.0
+  ([#569](https://github.com/worganisation/led-matrix-controller/pull/569),
+  [`279f57f`](https://github.com/worganisation/led-matrix-controller/commit/279f57fc32f5f6865b265d5c778984ea2f8d165f))
+
+- **sync**: Pin github-config-files workflows to 0.12.1
+  ([#570](https://github.com/worganisation/led-matrix-controller/pull/570),
+  [`f595882`](https://github.com/worganisation/led-matrix-controller/commit/f595882d5419327289533105cc2840c2fce83ecd))
+
+- **sync**: Pin github-config-files workflows to 0.12.2
+  ([#571](https://github.com/worganisation/led-matrix-controller/pull/571),
+  [`014bd75`](https://github.com/worganisation/led-matrix-controller/commit/014bd756d4e89cafed8b7525de218beb30723168))
+
+- **sync**: Pin github-config-files workflows to 0.13.0
+  ([#572](https://github.com/worganisation/led-matrix-controller/pull/572),
+  [`4b98c31`](https://github.com/worganisation/led-matrix-controller/commit/4b98c3129494868a1471cdf9ba02fb23ce31da6d))
+
+- **sync**: Pin github-config-files workflows to 0.13.1
+  ([#573](https://github.com/worganisation/led-matrix-controller/pull/573),
+  [`54e0a89`](https://github.com/worganisation/led-matrix-controller/commit/54e0a891fd2d259fa39becfa74b1dadd70929a24))
+
+- **sync**: Pin github-config-files workflows to 0.13.2
+  ([#574](https://github.com/worganisation/led-matrix-controller/pull/574),
+  [`6bdea15`](https://github.com/worganisation/led-matrix-controller/commit/6bdea1552340f06d465b3f93a786771cbc31cd31))
+
+- **sync**: Pin github-config-files workflows to 0.14.0
+  ([#575](https://github.com/worganisation/led-matrix-controller/pull/575),
+  [`8fe1369`](https://github.com/worganisation/led-matrix-controller/commit/8fe13698c590338f7f7b02da07045c70c64d62e6))
+
+- **sync**: Pin github-config-files workflows to 0.14.2
+  ([#582](https://github.com/worganisation/led-matrix-controller/pull/582),
+  [`065a07f`](https://github.com/worganisation/led-matrix-controller/commit/065a07f1e837ca732315526d37d7de4f72a00ac8))
+
+### Code Style
+
+- Fixes from prek hooks ([#582](https://github.com/worganisation/led-matrix-controller/pull/582),
+  [`065a07f`](https://github.com/worganisation/led-matrix-controller/commit/065a07f1e837ca732315526d37d7de4f72a00ac8))
+
+- Fixes from prek hooks ([#575](https://github.com/worganisation/led-matrix-controller/pull/575),
+  [`8fe1369`](https://github.com/worganisation/led-matrix-controller/commit/8fe13698c590338f7f7b02da07045c70c64d62e6))
+
+- Fixes from prek hooks ([#574](https://github.com/worganisation/led-matrix-controller/pull/574),
+  [`6bdea15`](https://github.com/worganisation/led-matrix-controller/commit/6bdea1552340f06d465b3f93a786771cbc31cd31))
+
+- Fixes from prek hooks ([#573](https://github.com/worganisation/led-matrix-controller/pull/573),
+  [`54e0a89`](https://github.com/worganisation/led-matrix-controller/commit/54e0a891fd2d259fa39becfa74b1dadd70929a24))
+
+- Fixes from prek hooks ([#572](https://github.com/worganisation/led-matrix-controller/pull/572),
+  [`4b98c31`](https://github.com/worganisation/led-matrix-controller/commit/4b98c3129494868a1471cdf9ba02fb23ce31da6d))
+
+- Fixes from prek hooks ([#571](https://github.com/worganisation/led-matrix-controller/pull/571),
+  [`014bd75`](https://github.com/worganisation/led-matrix-controller/commit/014bd756d4e89cafed8b7525de218beb30723168))
+
+- Fixes from prek hooks ([#570](https://github.com/worganisation/led-matrix-controller/pull/570),
+  [`f595882`](https://github.com/worganisation/led-matrix-controller/commit/f595882d5419327289533105cc2840c2fce83ecd))
+
+- Fixes from prek hooks ([#569](https://github.com/worganisation/led-matrix-controller/pull/569),
+  [`279f57f`](https://github.com/worganisation/led-matrix-controller/commit/279f57fc32f5f6865b265d5c778984ea2f8d165f))
+
+- Fixes from prek hooks ([#559](https://github.com/worganisation/led-matrix-controller/pull/559),
+  [`e7aa5c5`](https://github.com/worganisation/led-matrix-controller/commit/e7aa5c588165582dc42ac2cf649e19e448b55d48))
+
+- Fixes from prek hooks ([#565](https://github.com/worganisation/led-matrix-controller/pull/565),
+  [`166ef9d`](https://github.com/worganisation/led-matrix-controller/commit/166ef9d32953c1119cd998c77b87d82b840eb761))
+
+- Fixes from prek hooks ([#564](https://github.com/worganisation/led-matrix-controller/pull/564),
+  [`045ce1e`](https://github.com/worganisation/led-matrix-controller/commit/045ce1e40803165c2ba1a2b0c47f6758492c9dc9))
+
+### Features
+
+- Resize now playing artwork
+  ([#367](https://github.com/worganisation/led-matrix-controller/pull/367),
+  [`52fb271`](https://github.com/worganisation/led-matrix-controller/commit/52fb271e5fa0815b3e2f36430176131a22154b3f))
+
+- Trace sampled matrix renders and idle clears
+  ([#568](https://github.com/worganisation/led-matrix-controller/pull/568),
+  [`ad61c70`](https://github.com/worganisation/led-matrix-controller/commit/ad61c70426118b54bf59b57d1b5faca1168374b2))
+
+- **display**: Send sampled production frames to Tempo
+  ([#578](https://github.com/worganisation/led-matrix-controller/pull/578),
+  [`7b324ec`](https://github.com/worganisation/led-matrix-controller/commit/7b324ecc0b62510aec62a9f42d86e7d58f706cd3))
+
+### Testing
+
+- Include artwork size in MQTT discovery coverage
+  ([#367](https://github.com/worganisation/led-matrix-controller/pull/367),
+  [`52fb271`](https://github.com/worganisation/led-matrix-controller/commit/52fb271e5fa0815b3e2f36430176131a22154b3f))
+
+
 ## v1.13.1 (2026-10-21)
 
 ### Bug Fixes
