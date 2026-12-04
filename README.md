@@ -97,3 +97,13 @@ A visualisation of a number of sorting algorithms.
 | `completion_display_time` | The time to display the sorted array for, in seconds |
 | `iterations` | The number of iterations to run the sorting algorithm for before expiring the content |
 | `randomize_algorithm` | Whether to randomize the algorithm on each iteration |
+
+## Prusa print preview
+
+On mtrxpi, `print_preview.service` follows the Prusa's OctoPrint MQTT events directly and checks the active job on startup, reconnect and every 30 seconds. It downloads the exact local file and its Slicer Thumbnails image from OctoPrint. A low-priority worker renders linear PrusaSlicer model extrusions into a 64×64 grayscale GIF. The display can show the thumbnail while the GIF is being generated, or for the whole print when the file cannot be rendered.
+
+Put `OCTOPRINT_URL` (the private instance base URL) and `OCTOPRINT_API_KEY` in the Pi checkout's ignored, owner-readable `.env.preview`. Use a dedicated OctoPrint account with status, file-list and file-download permissions. HTTPS requires a trusted certificate. MQTT uses the existing broker settings in `.env`. The listener needs read access to `octoPrint/event/+` and write access to `/mtrxpi/current-print/state`. The controller consumes that retained state and reads the matching asset in `/run/mtrxpi-print-preview`. The release installer builds the C rasterizer and installs the systemd unit. Release deployment enables and starts the companion when `.env.preview` is present. Check it with `journalctl -u print_preview.service`.
+
+The matrix queues `current-print` at priority 4. A queued clock draws in front and urgent door or bell content can interrupt it. Pause keeps the preview visible. Completion, failure, cancellation or an expired 90-second lease clears the print and preserves other content. Selecting an idle preview expires it before its first frame.
+
+Home Assistant MQTT discovery provides the **Current Print Size** percentage slider and **Prusa Preview Colour** RGB picker. At 100% the model fills its longest projected dimension over the rotation. Size changes centre both preview types; the colour changes only the shaded GIF. The picker's power control hides or shows the preview. Direct MQTT clients can send a comma-separated RGB triplet such as `255,128,0` to `prusa/preview/colour/set`. The controller prepares the selected palette and size off the display loop.

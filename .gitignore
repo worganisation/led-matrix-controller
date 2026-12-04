@@ -352,3 +352,6 @@ _local_sandbox
 
 # Renovate repository policy
 !/renovate.json
+
+.env.preview
+led_matrix_controller/print_preview/raster.so

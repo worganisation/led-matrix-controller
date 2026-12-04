@@ -25,18 +25,20 @@ def test_restores_topic_subscriptions_on_connect(mock_client_cls: Mock) -> None:
 
     mqtt_client.add_topic_callback("/mtrxpi/matrix/queue-content", callback)
     mqtt_client.add_topic_callback("/mtrxpi/matrix/brightness", callback)
+    mqtt_client.add_topic_callback("/mtrxpi/current-print/state", callback, qos=1)
     paho_client.reset_mock()
 
     mqtt_client._on_connect(paho_client, None, Mock(), Mock(is_failure=False), None)
 
     paho_client.subscribe.assert_has_calls(
         [
-            call("/mtrxpi/matrix/brightness"),
-            call("/mtrxpi/matrix/queue-content"),
+            call("/mtrxpi/matrix/brightness", 0),
+            call("/mtrxpi/matrix/queue-content", 0),
+            call("/mtrxpi/current-print/state", 1),
         ],
         any_order=True,
     )
-    assert paho_client.subscribe.call_count == 2
+    assert paho_client.subscribe.call_count == 3
 
 
 @patch("utils.mqtt.mqtt.Client")

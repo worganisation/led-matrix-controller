@@ -16,6 +16,7 @@ from content import (
     RainingGrid,
     Sorter,
 )
+from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
 from models import Matrix
 from utils import MqttClient
@@ -31,9 +32,14 @@ if TYPE_CHECKING:
 
 
 def get_library() -> tuple[ContentBase[Any], ...]:
-    """Get the library of content."""
+    """Construct the display content library.
+
+    Returns:
+        The content objects managed by the matrix scheduler.
+    """
     return (
         Clock(),
+        CurrentPrint(),
         Combination(),
         GifViewer(path=Path("door/animated.gif"), frame_multiplier=2),
         GifViewer(path=Path("alert/bell.gif"), frame_multiplier=10),
@@ -52,7 +58,8 @@ def main() -> None:
     library = get_library()
 
     works_with: dict[type[ContentBase[Any]], set[type[ContentBase[Any]]]] = {
-        Clock: {RainingGrid, Sorter, NowPlaying, AudioVisualiser},
+        Clock: {RainingGrid, Sorter, NowPlaying, AudioVisualiser, CurrentPrint},
+        CurrentPrint: {Clock},
         GifViewer: set(),
         ImageViewer: set(),
         NowPlaying: {Clock},
@@ -61,14 +68,18 @@ def main() -> None:
         AudioVisualiser: {Clock},
     }
 
-    Matrix(
+    matrix = Matrix(
         mqtt_client=mqtt_client,
         content_works_with=works_with,
         tracer=display_tracer(
             str(url) if (url := SETTINGS.otel_exporter_otlp_traces_endpoint) else None,
         ),
-    ).register_content(
-        *library,
+    )
+    matrix.register_content(*library)
+    preview = next(item for item in library if isinstance(item, CurrentPrint))
+    preview.attach(
+        mqtt_client,
+        lambda priority: matrix.request_content({"id": preview.id, "priority": priority}),
     )
 
     register_discovery(

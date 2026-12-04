@@ -64,7 +64,7 @@ class MqttClient(metaclass=Singleton):
         self._client.on_subscribe = self._on_subscribe
 
         self._retain = retain
-        self._topics: set[str] = set()
+        self._topics: dict[str, int] = {}
         self._connect_callbacks: list[Callable[[], None]] = []
 
         self._connection_failures = 0
@@ -95,8 +95,8 @@ class MqttClient(metaclass=Singleton):
         if rc.is_failure:
             return
 
-        for topic in tuple(self._topics):
-            client.subscribe(topic)
+        for topic, qos in tuple(self._topics.items()):
+            client.subscribe(topic, qos)
 
         if self._topics:
             LOGGER.info("Restored %d MQTT subscriptions", len(self._topics))
@@ -157,8 +157,16 @@ class MqttClient(metaclass=Singleton):
         self,
         topic: str,
         callback: Callable[[T], None],
+        *,
+        qos: int = 0,
     ) -> None:
-        """Subscribe to the topic and add a callback for the payload."""
+        """Subscribe a callback to JSON messages.
+
+        Args:
+            topic: MQTT filter to subscribe.
+            callback: Consumer of decoded JSON.
+            qos: Requested subscription quality of service.
+        """
 
         def _cb(_: mqtt.Client, __: Any, msg: mqtt.MQTTMessage) -> None:
             LOGGER.debug(
@@ -180,7 +188,7 @@ class MqttClient(metaclass=Singleton):
 
             callback(payload)
 
-        self._register_topic_callback(topic, _cb)
+        self._register_topic_callback(topic, _cb, qos)
 
     def add_text_topic_callback(
         self,
@@ -204,10 +212,18 @@ class MqttClient(metaclass=Singleton):
         self,
         topic: str,
         callback: Callable[[mqtt.Client, object, mqtt.MQTTMessage], None],
+        qos: int = 0,
     ) -> None:
-        self._topics.add(topic)
+        """Subscribe at the same delivery level on initial connect and reconnect.
+
+        Args:
+            topic: Broker topic filter.
+            callback: Paho callback for matching publications.
+            qos: Requested subscription quality of service.
+        """
+        self._topics[topic] = qos
         self._client.message_callback_add(topic, callback)
-        self._client.subscribe(topic)
+        self._client.subscribe(topic, qos)
         LOGGER.info("Added callback `%s` for topic: %s", callback.__qualname__, topic)
 
     def loop_forever(self) -> None:

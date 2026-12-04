@@ -1,0 +1,149 @@
+"""Exercise preview playback, expiry and the clock compositor."""
+
+from __future__ import annotations
+
+from threading import Event
+from time import time
+from typing import TYPE_CHECKING
+from unittest.mock import Mock
+
+import numpy as np
+import pytest
+from content import Clock, Combination, base, current_print
+from content.base import StopType
+from content.current_print import CurrentPrint, decode_frames
+from PIL import Image
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from content.base import GridView
+
+
+def test_finished_print_releases_clock_and_expires_on_reselection(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real decoded preview can yield to the clock and expire on a later selection.
+
+    Args:
+        tmp_path: Isolated runtime directory.
+        monkeypatch: Scoped replacements for the content registry and asset directory.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    preview = CurrentPrint()
+    clock = Clock(priority=15)
+    run = "a" * 32 + "-print"
+    directory = tmp_path / run
+    directory.mkdir()
+    Image.new("RGB", (64, 64), "red").save(directory / "thumbnail.png")
+    queued = Event()
+
+    def queue(priority: float | None) -> None:
+        """Report display readiness and emulate the scheduler's release of this child.
+
+        Args:
+            priority: Requested queue priority, or None to release the item.
+        """
+        if priority is None:
+            preview.stop(StopType.CANCEL)
+        else:
+            preview.priority = priority
+            queued.set()
+
+    preview.attach(Mock(), queue)
+    preview.receive({"run": run, "phase": "thumbnail", "expires": time() + 90})
+    assert queued.wait(3)
+    combo = Combination(content=(preview, clock), priority=4)
+    frames = iter(combo)
+    next(frames)
+    clock_pixels = np.any(clock.get_content() != (0, 0, 0, 0), axis=-1)
+    x, y = clock.position
+    clock_area = combo.pixels[y : y + clock.height, x : x + clock.width]
+    assert clock_pixels.any()
+    assert np.array_equal(clock_area[clock_pixels], clock.get_content()[clock_pixels])
+    assert tuple(combo.pixels[-1, -1]) == (255, 0, 0, 255)
+
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
+    with pytest.raises(StopIteration):
+        next(frames)
+    assert combo.content_ids == ("clock",)
+    assert clock.priority == 15
+    with pytest.raises(StopIteration):
+        next(iter(preview))
+    assert preview.stop_reason == StopType.EXPIRED
+
+
+def test_decode_centres_the_palette_and_preserves_timing(tmp_path: Path) -> None:
+    """A half-size render keeps both aspect and animation timing when recoloured.
+
+    Args:
+        tmp_path: Isolated runtime directory.
+    """
+    path = tmp_path / "ready.gif"
+    first = Image.new("L", (64, 64), 255)
+    second = Image.new("L", (64, 64), 128)
+    first.save(path, save_all=True, append_images=[second], duration=[100, 200], loop=0)
+    frames, deadlines = decode_frames(path, 50, (255, 128, 0))
+    assert deadlines == (100, 300)
+    assert tuple(frames[0][16, 16]) == (255, 128, 0, 255)
+    assert tuple(frames[1][47, 47]) == (128, 64, 0, 255)
+    assert np.count_nonzero(frames[0][:, :, 0]) == 32 * 32
+
+
+def test_cancelled_decode_cannot_restore_old_frames(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decode finishing after cancellation leaves the idle item immediately expirable.
+
+    Args:
+        tmp_path: Isolated runtime directory.
+        monkeypatch: Scoped replacements for the content registry and asset directory.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "f" * 32 + "-previous"
+    directory = tmp_path / run
+    directory.mkdir()
+    Image.new("RGB", (64, 64), "green").save(directory / "thumbnail.png")
+    entered = Event()
+    release = Event()
+
+    def slow_decode(
+        path: Path,
+        size: int,
+        colour: tuple[int, int, int],
+    ) -> tuple[tuple[GridView, ...], tuple[int, ...]]:
+        """Hold a valid decoded asset until its owning run has ended.
+
+        Args:
+            path: Local preview asset.
+            size: Selected percentage of the panel.
+            colour: Desired model RGB colour.
+
+        Returns:
+            The decoded frames and their cumulative deadlines.
+        """
+        result = decode_frames(path, size, colour)
+        entered.set()
+        assert release.wait(3)
+        return result
+
+    monkeypatch.setattr(current_print, "decode_frames", slow_decode)
+    preview = CurrentPrint()
+    preview.attach(Mock(), Mock())
+    preview.receive({"run": run, "phase": "thumbnail", "expires": time() + 90})
+    try:
+        assert entered.wait(3)
+        preview.receive({"run": "", "phase": "idle", "expires": 0})
+    finally:
+        release.set()
+
+    assert preview._refresh is not None
+    preview._refresh.join(timeout=3)
+    with pytest.raises(StopIteration):
+        next(iter(preview))
+    assert preview.stop_reason is StopType.EXPIRED
+    assert preview.get_content().shape == (64, 64, 4)
