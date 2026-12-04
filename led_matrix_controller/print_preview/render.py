@@ -122,7 +122,7 @@ def render(gcode: Path, output: Path) -> None:  # ruff: ignore[too-many-locals] 
         rasterizer = ctypes.CDLL(str(Path(__file__).with_name("raster.so")))
     except OSError as exc:
         raise OSError(
-            "Cannot load raster.so; build it with make install-preview"
+            "Cannot load raster.so; build it with make install-preview",
         ) from exc
 
     floats = np.ctypeslib.ndpointer(dtype=np.float32, flags="C_CONTIGUOUS")
