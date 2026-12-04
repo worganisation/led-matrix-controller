@@ -5,11 +5,14 @@ ConditionPathExists=/home/pi/led-matrix-controller/.env.preview
 
 [Service]
 User=pi
-Group=pi
+Group=daemon
+UMask=0027
 WorkingDirectory=/home/pi/led-matrix-controller/led_matrix_controller
 EnvironmentFile=/home/pi/led-matrix-controller/.env
 EnvironmentFile=/home/pi/led-matrix-controller/.env.preview
 Environment=OPENBLAS_NUM_THREADS=1
+CacheDirectory=mtrxpi-print-preview
+CacheDirectoryMode=0700
 RuntimeDirectory=mtrxpi-print-preview
 RuntimeDirectoryMode=0750
 ExecStart=/home/pi/led-matrix-controller/.venv/bin/python -m print_preview.listener

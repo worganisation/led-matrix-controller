@@ -34,6 +34,7 @@ def test_same_file_reprint_uses_new_assets(
         monkeypatch: Scoped replacements for the content registry and asset directory.
     """
     monkeypatch.setattr(listener, "DIRECTORY", tmp_path)
+    monkeypatch.setattr(listener, "SPOOL", tmp_path / "job.gcode")
     source = BytesIO()
     Image.new("RGB", (32, 32), "green").save(source, format="PNG")
     filename = "plates/a #1.gcode"
@@ -132,11 +133,83 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
         header,
         b"; thumbnail begin 20x10 128\n; "
         + base64.b64encode(source.getvalue())
-        + b"\n; thumbnail e",
+        + b"\n; thumbnail ",
         tmp_path,
     )
-    service.embedded_thumbnail(header, b"nd\n", tmp_path)
+    service.embedded_thumbnail(header, b"end\n", tmp_path)
 
     with Image.open(tmp_path / "thumbnail.png") as image:
         assert image.size == (64, 64)
         assert image.convert("RGB").getpixel((32, 32)) == (0, 0, 255)
+
+
+def test_cancelling_download_releases_disk_spool(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A cancelled print releases its partially downloaded source file.
+
+    Args:
+        tmp_path: Isolated spool and published-asset directories.
+        monkeypatch: Scoped replacement for the service spool.
+    """
+    spool = tmp_path / "cache" / "job.gcode"
+    spool.parent.mkdir()
+    directory = tmp_path / "assets"
+    directory.mkdir()
+    monkeypatch.setattr(listener, "SPOOL", spool)
+
+    async def exercise() -> None:
+        """Hold the HTTP download open until the listener cancels its worker."""
+        downloading = asyncio.Event()
+        release = asyncio.Event()
+
+        async def record(_request: web.Request) -> web.Response:  # ruff: ignore[unused-async] — aiohttp route handler.
+            """Return OctoPrint's reference for the selected file.
+
+            Args:
+                _request: Incoming file metadata request.
+
+            Returns:
+                File record with a relative G-code URL.
+            """
+            return web.json_response({"refs": {"download": "/job.gcode"}})
+
+        async def download(request: web.Request) -> web.StreamResponse:
+            """Hold a partial response until the print is cancelled.
+
+            Args:
+                request: Incoming file download request.
+
+            Returns:
+                The partial G-code response.
+            """
+            response = web.StreamResponse()
+            await response.prepare(request)
+            await response.write(b"G1 X10 E1\n" * 8192)
+            await release.wait()
+            return response
+
+        app = web.Application()
+        app.router.add_get("/api/files/local/job.gcode", record)
+        app.router.add_get("/job.gcode", download)
+        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+            service = Listener(server.make_url("/"), http, Mock())
+            monkeypatch.setattr(
+                service,
+                "embedded_thumbnail",
+                Mock(side_effect=lambda *_: downloading.set()),
+            )
+            file = listener.JobFile(origin="local", path="job.gcode")
+            service.worker = asyncio.create_task(service.produce(file, directory))
+            try:
+                await asyncio.wait_for(downloading.wait(), timeout=5)
+                assert spool.stat().st_size > 0
+
+                await service.clear()
+                assert not spool.exists()
+            finally:
+                release.set()
+                await service.clear()
+
+    asyncio.run(exercise())

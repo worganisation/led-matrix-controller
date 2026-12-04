@@ -10,7 +10,6 @@ from collections.abc import (
 )
 from dataclasses import dataclass, field
 from itertools import accumulate
-from json import dumps
 from threading import RLock, Timer
 from time import monotonic, time
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
@@ -131,28 +130,6 @@ class CurrentPrint(DynamicContent):
                 retain=True,
             )
 
-        def discover(status: str | None = "online") -> None:
-            """Advertise the RGB picker when the broker or Home Assistant connects.
-
-            Args:
-                status: Home Assistant birth or availability message.
-            """
-            if status == "online":
-                client.publish(
-                    "homeassistant/light/mtrxpi_current_print_colour/config",
-                    dumps({
-                        "name": "Prusa Preview Colour",
-                        "unique_id": "mtrxpi_current_print_colour",
-                        "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
-                        "command_topic": f"{COLOUR_TOPIC}/power/set",
-                        "state_topic": f"{COLOUR_TOPIC}/power/state",
-                        "rgb_command_topic": f"{COLOUR_TOPIC}/set",
-                        "rgb_state_topic": f"{COLOUR_TOPIC}/rgb/state",
-                    }),
-                    qos=1,
-                    retain=True,
-                )
-
         # A non-retained round trip runs after the broker delivers saved settings.
         client.add_text_topic_callback(f"{COLOUR_TOPIC}/sync", publish_settings)
         client.add_connect_callback(
@@ -160,8 +137,6 @@ class CurrentPrint(DynamicContent):
         )
         client.add_text_topic_callback(f"{COLOUR_TOPIC}/set", set_rgb)
         client.add_text_topic_callback(f"{COLOUR_TOPIC}/power/set", set_power)
-        client.add_connect_callback(discover)
-        client.add_text_topic_callback("homeassistant/status", discover)
 
     def _rgb(self, value: str | None) -> bool:
         """Apply a comma-separated RGB triplet, returning whether it was valid.

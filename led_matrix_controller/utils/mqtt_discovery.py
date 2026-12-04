@@ -6,6 +6,7 @@ from enum import StrEnum
 from json import dumps
 from typing import TYPE_CHECKING
 
+from content.current_print import COLOUR_TOPIC, CurrentPrint
 from content.setting import TransitionableSettingMixin
 
 if TYPE_CHECKING:
@@ -82,10 +83,29 @@ def register_discovery(
     mqtt_client: MqttClient,
     contents: Iterable[DynamicContent],
 ) -> None:
-    """Publish retained discovery on broker connections and Home Assistant births."""
+    """Publish retained discovery on broker connections and Home Assistant births.
+
+    Args:
+        mqtt_client: Controller broker connection.
+        contents: Registered content whose controls should be published.
+    """
     configs: list[tuple[str, str]] = []
     state_publishers: list[Callable[[], None]] = []
     for content in contents:
+        if isinstance(content, CurrentPrint):
+            configs.append((
+                "homeassistant/light/mtrxpi_current_print_colour/config",
+                dumps({
+                    "name": "Prusa Preview Colour",
+                    "unique_id": "mtrxpi_current_print_colour",
+                    "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
+                    "command_topic": f"{COLOUR_TOPIC}/power/set",
+                    "state_topic": f"{COLOUR_TOPIC}/power/state",
+                    "rgb_command_topic": f"{COLOUR_TOPIC}/set",
+                    "rgb_state_topic": f"{COLOUR_TOPIC}/rgb/state",
+                }),
+            ))
+
         for setting in content.settings.values():
             if config := discovery_config(setting):
                 topic, payload = config

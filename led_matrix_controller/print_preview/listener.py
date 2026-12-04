@@ -51,6 +51,7 @@ THUMBNAIL = re.compile(
     rb"; thumbnail(?:_PNG|_JPG|_QOI)? begin [^\n]*\n(.*?)\n; thumbnail(?:_PNG|_JPG|_QOI)? end",
     re.DOTALL,
 )
+SPOOL = Path("/var/cache/mtrxpi-print-preview/job.gcode")
 HEADER_LIMIT = 2 * 1024 * 1024
 
 
@@ -255,9 +256,9 @@ class Listener:
         """
         header = bytearray()
         async with self.http.get(url, allow_redirects=False) as response:
-            with (directory / "job.gcode").open("wb") as target:
+            with await asyncio.to_thread(SPOOL.open, "wb") as target:
                 async for chunk in response.content.iter_chunked(65536):
-                    target.write(chunk)
+                    await asyncio.to_thread(target.write, chunk)
                     self.embedded_thumbnail(header, chunk, directory)
 
     async def produce(self, file: JobFile, directory: Path) -> None:
@@ -276,7 +277,7 @@ class Listener:
             )
             self.worker = None
         finally:
-            (directory / "job.gcode").unlink(missing_ok=True)
+            await asyncio.to_thread(SPOOL.unlink, missing_ok=True)
 
     async def fetch_and_render(self, file: JobFile, directory: Path) -> None:
         """Resolve the file-specific job assets and start one cancellable renderer.
@@ -312,7 +313,7 @@ class Listener:
         process = await asyncio.create_subprocess_exec(
             sys.executable,
             str(Path(__file__).with_name("render.py")),
-            str(directory / "job.gcode"),
+            str(SPOOL),
             str(directory / "render.tmp"),
         )
         try:
@@ -366,7 +367,9 @@ class Listener:
             await self.clear()
             self.file = file
             self.directory = TemporaryDirectory(dir=DIRECTORY, prefix=uuid4().hex + "-")
-            self.run_id = Path(self.directory.name).name
+            directory = Path(self.directory.name)
+            await asyncio.to_thread(directory.chmod, 0o750)
+            self.run_id = directory.name
 
         self.confirmed = time()
         if isinstance(elapsed, int):
@@ -486,6 +489,7 @@ async def run(settings: Settings) -> None:
         raise_for_status=True,
         timeout=timeout,
     ) as http:
+        await asyncio.to_thread(SPOOL.unlink, missing_ok=True)
         listener = Listener(base, http, client)
         try:
             await watch(listener, events)
