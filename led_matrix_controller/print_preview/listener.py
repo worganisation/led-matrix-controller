@@ -109,6 +109,35 @@ class Event(BaseModel):
         )
 
 
+def completion_percent(progress: dict[str, object]) -> float | None:
+    """Estimate completion from elapsed and remaining seconds when available.
+
+    Args:
+        progress: OctoPrint job progress fields.
+
+    Returns:
+        Time-based percentage, or file completion while an ETA is unavailable.
+        Returns None when neither measure is available.
+    """
+    elapsed = progress.get("printTime")
+    remaining = progress.get("printTimeLeft")
+    if (
+        isinstance(elapsed, int)
+        and isinstance(remaining, int)
+        and elapsed >= 0
+        and remaining >= 0
+        and (total := elapsed + remaining) > 0
+    ):
+        return FULL_PERCENT * elapsed / total
+
+    percent = progress.get("completion")
+    return (
+        percent
+        if isinstance(percent, (int, float)) and 0 <= percent <= FULL_PERCENT
+        else None
+    )
+
+
 class Listener:
     """Maintain at most one asset-producing task for the confirmed print."""
 
@@ -398,12 +427,7 @@ class Listener:
             await asyncio.to_thread(directory.chmod, 0o750)
             self.run_id = directory.name
 
-        percent = progress.get("completion")
-        self.completion = (
-            percent
-            if isinstance(percent, (int, float)) and 0 <= percent <= FULL_PERCENT
-            else None
-        )
+        self.completion = completion_percent(progress)
         self.confirmed = time()
         if isinstance(elapsed, int):
             self.elapsed = elapsed

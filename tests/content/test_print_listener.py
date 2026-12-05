@@ -51,7 +51,7 @@ def test_same_file_reprint_uses_new_assets(
         """
         return web.json_response({
             "state": printer_state,
-            "progress": {"completion": 41.5},
+            "progress": {"completion": 33.46, "printTime": 9808, "printTimeLeft": 2352},
             "job": {"file": {"origin": "local", "path": filename}},
         })
 
@@ -97,7 +97,7 @@ def test_same_file_reprint_uses_new_assets(
                 await service.worker
                 assert loads(broker.publish.call_args.args[1])[
                     "completion"
-                ] == pytest.approx(41.5)
+                ] == pytest.approx(80.6579, abs=0.0001)
                 first_run = service.run_id
                 assert (tmp_path / first_run / "thumbnail.png").is_file()
                 assert loads(broker.publish.call_args.args[1])["phase"] == "thumbnail"
