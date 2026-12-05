@@ -15,6 +15,7 @@ from aiohttp.test_utils import TestServer
 from PIL import Image
 from print_preview import listener
 from print_preview.listener import Listener
+from print_preview.protocol import IMAGE_TOPIC
 from yarl import URL
 
 if TYPE_CHECKING:
@@ -142,7 +143,7 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
     images = [
         call
         for call in broker.publish.call_args_list
-        if call.args[0] == listener.IMAGE_TOPIC
+        if call.args[0] == IMAGE_TOPIC
     ]
     (published,) = images
     assert published.kwargs == {"qos": 1, "retain": True}
@@ -152,7 +153,7 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
 
     asyncio.run(service.clear())
     blank = broker.publish.call_args_list[-2]
-    assert blank.args[0] == listener.IMAGE_TOPIC
+    assert blank.args[0] == IMAGE_TOPIC
     with Image.open(BytesIO(blank.args[1])) as retained:
         assert retained.size == (64, 64)
         assert retained.convert("RGB").getbbox() is None
