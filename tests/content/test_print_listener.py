@@ -141,9 +141,7 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
     service.embedded_thumbnail(header, b"end\n", tmp_path)
 
     images = [
-        call
-        for call in broker.publish.call_args_list
-        if call.args[0] == IMAGE_TOPIC
+        call for call in broker.publish.call_args_list if call.args[0] == IMAGE_TOPIC
     ]
     (published,) = images
     assert published.kwargs == {"qos": 1, "retain": True}
