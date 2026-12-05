@@ -2,6 +2,93 @@
 
 <!-- version list -->
 
+## v1.15.0 (2026-12-05)
+
+### Bug Fixes
+
+- Base print progress on OctoPrint remaining time
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+- Isolate each print download and document preview rollback
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+- Share preview images with the display and spool G-code on disk
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+### Chores
+
+- Sync shared configuration from github-config-files 0.14.6
+  ([#584](https://github.com/worganisation/led-matrix-controller/pull/584),
+  [`0579d14`](https://github.com/worganisation/led-matrix-controller/commit/0579d1480a5a4e84ada45f7438646d60f43ea6b3))
+
+- Synced file(s) with worganisation/github-config-files
+  ([#584](https://github.com/worganisation/led-matrix-controller/pull/584),
+  [`0579d14`](https://github.com/worganisation/led-matrix-controller/commit/0579d1480a5a4e84ada45f7438646d60f43ea6b3))
+
+- **deps**: Update dependency pytest-codspeed to v5
+  ([#580](https://github.com/worganisation/led-matrix-controller/pull/580),
+  [`ae6bfe1`](https://github.com/worganisation/led-matrix-controller/commit/ae6bfe16280c719969a91b86748f8d7f01416ca7))
+
+- **deps**: Update dependency pytest-cov to v7
+  ([#581](https://github.com/worganisation/led-matrix-controller/pull/581),
+  [`57485a1`](https://github.com/worganisation/led-matrix-controller/commit/57485a154d10e86b92355a0431957b4027c40576))
+
+- **deps**: Update github actions
+  ([#576](https://github.com/worganisation/led-matrix-controller/pull/576),
+  [`3037af3`](https://github.com/worganisation/led-matrix-controller/commit/3037af32913c6eec67ae97a1ca80b2700da598e8))
+
+- **sync**: Pin github-config-files workflows to 0.14.4
+  ([#583](https://github.com/worganisation/led-matrix-controller/pull/583),
+  [`1b01f06`](https://github.com/worganisation/led-matrix-controller/commit/1b01f06f1d06eb89b809fabbf850cb99c4d48a37))
+
+### Code Style
+
+- Fixes from prek hooks ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+- Fixes from prek hooks ([#580](https://github.com/worganisation/led-matrix-controller/pull/580),
+  [`ae6bfe1`](https://github.com/worganisation/led-matrix-controller/commit/ae6bfe16280c719969a91b86748f8d7f01416ca7))
+
+- Fixes from prek hooks ([#584](https://github.com/worganisation/led-matrix-controller/pull/584),
+  [`0579d14`](https://github.com/worganisation/led-matrix-controller/commit/0579d1480a5a4e84ada45f7438646d60f43ea6b3))
+
+- Fixes from prek hooks ([#583](https://github.com/worganisation/led-matrix-controller/pull/583),
+  [`1b01f06`](https://github.com/worganisation/led-matrix-controller/commit/1b01f06f1d06eb89b809fabbf850cb99c4d48a37))
+
+### Documentation
+
+- Preserve preview credentials across rollback and redeploy
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+### Features
+
+- Discover the current print GIF as an MQTT image
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+- Display local OctoPrint turntables on the matrix
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+- Display print progress as an independent matrix layer
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+- Layer rain over the print preview
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+### Testing
+
+- Import image topic from its defining module
+  ([#585](https://github.com/worganisation/led-matrix-controller/pull/585),
+  [`840932a`](https://github.com/worganisation/led-matrix-controller/commit/840932a33cfb2cd5dbaa348821ae46b09c2e2421))
+
+
 ## v1.14.0 (2026-11-29)
 
 ### Bug Fixes
