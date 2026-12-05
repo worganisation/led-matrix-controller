@@ -11,7 +11,7 @@ from contextlib import suppress
 from io import BytesIO
 from json import dumps, loads
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
 from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
@@ -26,6 +26,8 @@ from pydantic_settings import BaseSettings
 from yarl import URL
 
 if TYPE_CHECKING:
+    from typing import IO
+
     from paho.mqtt.reasoncodes import ReasonCode
 
 LOGGER = logging.getLogger(__name__)
@@ -51,7 +53,7 @@ THUMBNAIL = re.compile(
     rb"; thumbnail(?:_PNG|_JPG|_QOI)? begin [^\n]*\n(.*?)\n; thumbnail(?:_PNG|_JPG|_QOI)? end",
     re.DOTALL,
 )
-SPOOL = Path("/var/cache/mtrxpi-print-preview/job.gcode")
+SPOOL_DIRECTORY = Path("/var/cache/mtrxpi-print-preview")
 HEADER_LIMIT = 2 * 1024 * 1024
 
 
@@ -247,19 +249,19 @@ class Listener:
                 self.thumbnail(base64.b64decode(match[1].replace(b";", b"")), directory)
                 return
 
-    async def download(self, url: URL, directory: Path) -> None:
+    async def download(self, url: URL, directory: Path, target: IO[bytes]) -> None:
         """Stream the selected file and display its first decodable header thumbnail.
 
         Args:
+            target: Private spool owned by this acquisition attempt.
             url: Verified G-code download URL.
             directory: Private asset directory for this run.
         """
         header = bytearray()
         async with self.http.get(url, allow_redirects=False) as response:
-            with await asyncio.to_thread(SPOOL.open, "wb") as target:
-                async for chunk in response.content.iter_chunked(65536):
-                    await asyncio.to_thread(target.write, chunk)
-                    self.embedded_thumbnail(header, chunk, directory)
+            async for chunk in response.content.iter_chunked(65536):
+                target.write(chunk)
+                self.embedded_thumbnail(header, chunk, directory)
 
     async def produce(self, file: JobFile, directory: Path) -> None:
         """Fetch verified file references, render in a child, then announce the GIF.
@@ -276,8 +278,6 @@ class Listener:
                 type(exc).__name__,
             )
             self.worker = None
-        finally:
-            await asyncio.to_thread(SPOOL.unlink, missing_ok=True)
 
     async def fetch_and_render(self, file: JobFile, directory: Path) -> None:
         """Resolve the file-specific job assets and start one cancellable renderer.
@@ -309,24 +309,26 @@ class Listener:
             reference: File download reference reported by OctoPrint.
             directory: Private asset directory for this print run.
         """
-        await self.download(self.reference(reference), directory)
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            str(Path(__file__).with_name("render.py")),
-            str(SPOOL),
-            str(directory / "render.tmp"),
-        )
-        try:
-            if await process.wait():
-                LOGGER.warning(
-                    "Unsupported or failed print render; keeping thumbnail",
-                )
-                return
-        finally:
-            if process.returncode is None:
-                with suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
+        with NamedTemporaryFile(dir=SPOOL_DIRECTORY, suffix=".gcode") as target:
+            await self.download(self.reference(reference), directory, target.file)
+            target.flush()
+            process = await asyncio.create_subprocess_exec(
+                sys.executable,
+                str(Path(__file__).with_name("render.py")),
+                target.name,
+                str(directory / "render.tmp"),
+            )
+            try:
+                if await process.wait():
+                    LOGGER.warning(
+                        "Unsupported or failed print render; keeping thumbnail",
+                    )
+                    return
+            finally:
+                if process.returncode is None:
+                    with suppress(ProcessLookupError):
+                        process.kill()
+                    await process.wait()
 
         (directory / "render.tmp").replace(directory / "ready.gif")
         self.phase = "ready"
@@ -418,6 +420,12 @@ async def watch(listener: Listener, events: asyncio.Queue[Event | None]) -> None
                 await listener.clear()
 
 
+def clear_abandoned_downloads() -> None:
+    """Remove private spool files left when systemd terminated the service."""
+    for abandoned in SPOOL_DIRECTORY.glob("*.gcode"):
+        abandoned.unlink(missing_ok=True)
+
+
 async def run(settings: Settings) -> None:
     """Subscribe to print events and reconcile the active job every thirty seconds.
 
@@ -489,7 +497,7 @@ async def run(settings: Settings) -> None:
         raise_for_status=True,
         timeout=timeout,
     ) as http:
-        await asyncio.to_thread(SPOOL.unlink, missing_ok=True)
+        await asyncio.to_thread(clear_abandoned_downloads)
         listener = Listener(base, http, client)
         try:
             await watch(listener, events)

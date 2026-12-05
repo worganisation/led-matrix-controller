@@ -14,6 +14,8 @@ The workflow fetches and runs `scripts/deploy-release.sh` from the selected rele
 
 To redeploy a published stable release containing the deployment script, run **Actions → Deploy MtrxPi Release → Run workflow** from `main` and enter its tag. Deployments to mtrxpi are serialized, and prereleases are excluded. A failed installation or health check fails the deployment; inspect the job output and service journal before retrying.
 
+Before deploying a tag that omits `print_preview.service`, run `sudo systemctl disable --now print_preview.service` on mtrxpi. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`, then deploy the selected tag. Both status commands return a nonzero exit code for these expected states. Keep the private `.env.preview` for the next preview-capable release.
+
 ## Development
 
 Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyAudio needs PortAudio development headers (`portaudio19-dev` on Debian). The Python and NumPy versions match the Pi deployment; dependency upgrades must retain compatibility with its native matrix bindings.

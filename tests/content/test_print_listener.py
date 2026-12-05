@@ -34,7 +34,7 @@ def test_same_file_reprint_uses_new_assets(
         monkeypatch: Scoped replacements for the content registry and asset directory.
     """
     monkeypatch.setattr(listener, "DIRECTORY", tmp_path)
-    monkeypatch.setattr(listener, "SPOOL", tmp_path / "job.gcode")
+    monkeypatch.setattr(listener, "SPOOL_DIRECTORY", tmp_path)
     source = BytesIO()
     Image.new("RGB", (32, 32), "green").save(source, format="PNG")
     filename = "plates/a #1.gcode"
@@ -143,24 +143,25 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
         assert image.convert("RGB").getpixel((32, 32)) == (0, 0, 255)
 
 
-def test_cancelling_download_releases_disk_spool(
+def test_failed_download_and_immediate_reprint_own_separate_spools(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A cancelled print releases its partially downloaded source file.
+    """A failed download releases its spool before another print can acquire one.
 
     Args:
         tmp_path: Isolated spool and published-asset directories.
         monkeypatch: Scoped replacement for the service spool.
     """
-    spool = tmp_path / "cache" / "job.gcode"
-    spool.parent.mkdir()
+    cache = tmp_path / "cache"
+    cache.mkdir()
     directory = tmp_path / "assets"
     directory.mkdir()
-    monkeypatch.setattr(listener, "SPOOL", spool)
+    monkeypatch.setattr(listener, "SPOOL_DIRECTORY", cache)
 
     async def exercise() -> None:
         """Hold the HTTP download open until the listener cancels its worker."""
+        attempts: list[Path] = []
         downloading = asyncio.Event()
         release = asyncio.Event()
 
@@ -184,6 +185,11 @@ def test_cancelling_download_releases_disk_spool(
             Returns:
                 The partial G-code response.
             """
+            (spool,) = cache.glob("*.gcode")
+            attempts.append(spool)
+            if len(attempts) == 1:
+                raise web.HTTPServiceUnavailable
+
             response = web.StreamResponse()
             await response.prepare(request)
             await response.write(b"G1 X10 E1\n" * 8192)
@@ -193,7 +199,10 @@ def test_cancelling_download_releases_disk_spool(
         app = web.Application()
         app.router.add_get("/api/files/local/job.gcode", record)
         app.router.add_get("/job.gcode", download)
-        async with TestServer(app) as server, aiohttp.ClientSession() as http:
+        async with (
+            TestServer(app) as server,
+            aiohttp.ClientSession(raise_for_status=True) as http,
+        ):
             service = Listener(server.make_url("/"), http, Mock())
             monkeypatch.setattr(
                 service,
@@ -202,8 +211,16 @@ def test_cancelling_download_releases_disk_spool(
             )
             file = listener.JobFile(origin="local", path="job.gcode")
             service.worker = asyncio.create_task(service.produce(file, directory))
+            failed = service.worker
+            await failed
+            assert service.worker is None
+            assert not attempts[0].exists()
+
+            service.worker = asyncio.create_task(service.produce(file, directory))
             try:
                 await asyncio.wait_for(downloading.wait(), timeout=5)
+                (spool,) = cache.glob("*.gcode")
+                assert spool == attempts[1] != attempts[0]
                 assert spool.stat().st_size > 0
 
                 await service.clear()
