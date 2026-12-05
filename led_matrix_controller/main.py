@@ -19,6 +19,7 @@ from content import (
 from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
 from models import Matrix
+from PIL import Image
 from utils import MqttClient
 from utils.config import SETTINGS
 from utils.mqtt_discovery import register_discovery
@@ -55,6 +56,8 @@ def main() -> None:
     """Run the MQTT-controlled display and its configured trace exporter."""
     mqtt_client = MqttClient(connect=True)
 
+    # Register image decoders while the process can still traverse the virtualenv.
+    Image.preinit()
     library = get_library()
 
     works_with: dict[type[ContentBase[Any]], set[type[ContentBase[Any]]]] = {

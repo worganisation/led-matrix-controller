@@ -56,7 +56,7 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
     mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
     first_configs = paho.publish.call_args_list.copy()
-    assert len(first_configs) == 79
+    assert len(first_configs) == 80
     assert all(
         (call.args[0].endswith("/config") or call.args[0].endswith("/state"))
         and call.kwargs["retain"]

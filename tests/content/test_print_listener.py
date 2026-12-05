@@ -125,7 +125,8 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
     Args:
         tmp_path: Isolated runtime directory.
     """
-    service = Listener(URL("http://octopi.local/"), Mock(), Mock())
+    broker = Mock()
+    service = Listener(URL("http://octopi.local/"), Mock(), broker)
     source = BytesIO()
     Image.new("RGB", (20, 10), "blue").save(source, format="PNG")
     header = bytearray()
@@ -137,6 +138,24 @@ def test_streamed_thumbnail_crosses_chunk_boundary(tmp_path: Path) -> None:
         tmp_path,
     )
     service.embedded_thumbnail(header, b"end\n", tmp_path)
+
+    images = [
+        call
+        for call in broker.publish.call_args_list
+        if call.args[0] == listener.IMAGE_TOPIC
+    ]
+    (published,) = images
+    assert published.kwargs == {"qos": 1, "retain": True}
+    with Image.open(BytesIO(published.args[1])) as retained:
+        assert retained.format == "GIF"
+        assert retained.convert("RGB").getpixel((32, 32)) == (0, 0, 255)
+
+    asyncio.run(service.clear())
+    blank = broker.publish.call_args_list[-2]
+    assert blank.args[0] == listener.IMAGE_TOPIC
+    with Image.open(BytesIO(blank.args[1])) as retained:
+        assert retained.size == (64, 64)
+        assert retained.convert("RGB").getbbox() is None
 
     with Image.open(tmp_path / "thumbnail.png") as image:
         assert image.size == (64, 64)

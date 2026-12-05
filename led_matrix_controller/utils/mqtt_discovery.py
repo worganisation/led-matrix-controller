@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from content.current_print import COLOUR_TOPIC, CurrentPrint
 from content.setting import TransitionableSettingMixin
+from print_preview.protocol import IMAGE_TOPIC
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -93,17 +94,30 @@ def register_discovery(
     state_publishers: list[Callable[[], None]] = []
     for content in contents:
         if isinstance(content, CurrentPrint):
-            configs.append((
-                "homeassistant/light/mtrxpi_current_print_colour/config",
-                dumps({
-                    "name": "Prusa Preview Colour",
-                    "unique_id": "mtrxpi_current_print_colour",
-                    "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
-                    "command_topic": f"{COLOUR_TOPIC}/power/set",
-                    "state_topic": f"{COLOUR_TOPIC}/power/state",
-                    "rgb_command_topic": f"{COLOUR_TOPIC}/set",
-                    "rgb_state_topic": f"{COLOUR_TOPIC}/rgb/state",
-                }),
+            configs.extend((
+                (
+                    "homeassistant/image/mtrxpi_current_print/config",
+                    dumps({
+                        "name": "Current Print",
+                        "unique_id": "mtrxpi_current_print_image",
+                        "default_entity_id": "image.mtrxpi_current_print",
+                        "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
+                        "image_topic": IMAGE_TOPIC,
+                        "content_type": "image/gif",
+                    }),
+                ),
+                (
+                    "homeassistant/light/mtrxpi_current_print_colour/config",
+                    dumps({
+                        "name": "Prusa Preview Colour",
+                        "unique_id": "mtrxpi_current_print_colour",
+                        "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
+                        "command_topic": f"{COLOUR_TOPIC}/power/set",
+                        "state_topic": f"{COLOUR_TOPIC}/power/state",
+                        "rgb_command_topic": f"{COLOUR_TOPIC}/set",
+                        "rgb_state_topic": f"{COLOUR_TOPIC}/rgb/state",
+                    }),
+                ),
             ))
 
         for setting in content.settings.values():

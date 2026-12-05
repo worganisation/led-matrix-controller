@@ -20,7 +20,7 @@ import aiohttp
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 from PIL import Image, ImageOps
-from print_preview.protocol import DIRECTORY, STATE_TOPIC
+from print_preview.protocol import DIRECTORY, IMAGE_TOPIC, STATE_TOPIC
 from pydantic import BaseModel, HttpUrl, SecretStr
 from pydantic_settings import BaseSettings
 from yarl import URL
@@ -130,6 +130,7 @@ class Listener:
         self.file: JobFile | None = None
         self.run_id = ""
         self.phase: Literal["idle", "thumbnail", "ready"] = "idle"
+        self.blank_image_sent = False
         self.confirmed = 0.0
         self.elapsed: int | None = None
         self.worker: asyncio.Task[None] | None = None
@@ -148,12 +149,26 @@ class Listener:
             retain=True,
         )
 
+    def publish_still(self, image: Image.Image) -> None:
+        """Send a single GIF frame on the retained Home Assistant image topic.
+
+        Args:
+            image: Slicer thumbnail or blank idle frame.
+        """
+        with BytesIO() as output:
+            image.save(output, format="GIF")
+            self.broker.publish(IMAGE_TOPIC, output.getvalue(), qos=1, retain=True)
+
     async def clear(self) -> None:
         """Invalidate the run before terminating work and discarding its files."""
         self.file = None
         self.elapsed = None
         self.run_id = ""
         self.phase = "idle"
+        if not self.blank_image_sent:
+            self.publish_still(Image.new("L", (64, 64)))
+            self.blank_image_sent = True
+
         self.publish()
         if self.worker is not None:
             self.worker.cancel()
@@ -204,6 +219,8 @@ class Listener:
             canvas.save(directory / "thumb.tmp", format="PNG")
 
         (directory / "thumb.tmp").replace(directory / "thumbnail.png")
+        self.publish_still(canvas)
+        self.blank_image_sent = False
         self.phase = "thumbnail"
         self.publish()
 
@@ -331,6 +348,9 @@ class Listener:
                     await process.wait()
 
         (directory / "render.tmp").replace(directory / "ready.gif")
+        payload = (directory / "ready.gif").read_bytes()
+        self.broker.publish(IMAGE_TOPIC, payload, qos=1, retain=True)
+        self.blank_image_sent = False
         self.phase = "ready"
         self.publish()
 
