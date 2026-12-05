@@ -18,6 +18,7 @@ from content import (
 )
 from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
+from content.print_progress import PrintProgress
 from models import Matrix
 from PIL import Image
 from utils import MqttClient
@@ -41,6 +42,7 @@ def get_library() -> tuple[ContentBase[Any], ...]:
     return (
         Clock(),
         CurrentPrint(),
+        PrintProgress(),
         Combination(),
         GifViewer(path=Path("door/animated.gif"), frame_multiplier=2),
         GifViewer(path=Path("alert/bell.gif"), frame_multiplier=10),
@@ -61,8 +63,16 @@ def main() -> None:
     library = get_library()
 
     works_with: dict[type[ContentBase[Any]], set[type[ContentBase[Any]]]] = {
-        Clock: {RainingGrid, Sorter, NowPlaying, AudioVisualiser, CurrentPrint},
-        CurrentPrint: {Clock},
+        Clock: {
+            RainingGrid,
+            Sorter,
+            NowPlaying,
+            AudioVisualiser,
+            CurrentPrint,
+            PrintProgress,
+        },
+        CurrentPrint: {Clock, PrintProgress},
+        PrintProgress: {Clock, CurrentPrint},
         GifViewer: set(),
         ImageViewer: set(),
         NowPlaying: {Clock},
@@ -80,9 +90,11 @@ def main() -> None:
     )
     matrix.register_content(*library)
     preview = next(item for item in library if isinstance(item, CurrentPrint))
+    progress = next(item for item in library if isinstance(item, PrintProgress))
     preview.attach(
         mqtt_client,
         lambda priority: matrix.request_content({"id": preview.id, "priority": priority}),
+        progress.update_progress,
     )
 
     register_discovery(

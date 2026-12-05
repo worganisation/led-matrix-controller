@@ -39,6 +39,7 @@ class PreviewState(BaseModel):
 
     run: Annotated[str, Field(pattern=r"^(?:[0-9a-f]{32}-[a-z0-9_]+)?$")]
     phase: Literal["idle", "thumbnail", "ready"]
+    completion: Annotated[float | None, Field(ge=0, le=100)] = None
     expires: Annotated[float, Field(allow_inf_nan=False)]
 
 
@@ -69,17 +70,25 @@ class CurrentPrint(DynamicContent):
     _refresh: Timer | None = field(default=None, repr=False)
     _expiry: Timer | None = field(default=None, repr=False)
     _queue: Callable[[float | None], None] | None = field(default=None, repr=False)
+    _progress: Callable[[float | None], None] | None = field(default=None, repr=False)
     _loaded_phase: str | None = field(default=None, repr=False)
     _generation: int = field(default=0, repr=False)
 
-    def attach(self, client: MqttClient, queue: Callable[[float | None], None]) -> None:
+    def attach(
+        self,
+        client: MqttClient,
+        queue: Callable[[float | None], None],
+        progress: Callable[[float | None], None],
+    ) -> None:
         """Connect retained preview leases and the HA colour picker to the scheduler.
 
         Args:
             client: Existing display MQTT client.
             queue: Add or clear this item through the matrix scheduler.
+            progress: Update the independent bar from the same job lease.
         """
         self._queue = queue
+        self._progress = progress
         client.add_topic_callback(STATE_TOPIC, self.receive, qos=1)
 
         def restore_rgb(value: str | None) -> None:
@@ -189,10 +198,12 @@ class CurrentPrint(DynamicContent):
             previous = self._state
             if self._expiry:
                 self._expiry.cancel()
-            if state.phase == "idle" or not state.run or state.expires <= time():
+            if not state.run or state.expires <= time():
                 self._clear()
                 return
 
+            if self._progress:
+                self._progress(state.completion)
             self._state = state
             self._expiry = Timer(state.expires - time(), self._expire, args=(state,))
             self._expiry.daemon = True
@@ -223,6 +234,8 @@ class CurrentPrint(DynamicContent):
     def _clear(self) -> None:
         """Invalidate outstanding decodes and release this item from the queue."""
         self._state = None
+        if self._progress:
+            self._progress(None)
         self._generation += 1
         if self._refresh:
             self._refresh.cancel()
@@ -255,7 +268,7 @@ class CurrentPrint(DynamicContent):
             self._drop_frames()
             return
 
-        if self._state:
+        if self._state and self._state.phase != "idle":
             self._refresh = Timer(
                 0.08,
                 self._load,

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import aiohttp
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from PIL import Image
@@ -20,8 +21,6 @@ from yarl import URL
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def test_same_file_reprint_uses_new_assets(
@@ -52,6 +51,7 @@ def test_same_file_reprint_uses_new_assets(
         """
         return web.json_response({
             "state": printer_state,
+            "progress": {"completion": 41.5},
             "job": {"file": {"origin": "local", "path": filename}},
         })
 
@@ -95,6 +95,9 @@ def test_same_file_reprint_uses_new_assets(
                 await service.reconcile(fresh=True)
                 assert service.worker is not None
                 await service.worker
+                assert loads(broker.publish.call_args.args[1])[
+                    "completion"
+                ] == pytest.approx(41.5)
                 first_run = service.run_id
                 assert (tmp_path / first_run / "thumbnail.png").is_file()
                 assert loads(broker.publish.call_args.args[1])["phase"] == "thumbnail"

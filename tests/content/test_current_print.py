@@ -12,6 +12,7 @@ import pytest
 from content import Clock, Combination, base, current_print
 from content.base import StopType
 from content.current_print import CurrentPrint, decode_frames
+from content.print_progress import PrintProgress
 from PIL import Image
 
 if TYPE_CHECKING:
@@ -52,10 +53,28 @@ def test_finished_print_releases_clock_and_expires_on_reselection(
             preview.priority = priority
             queued.set()
 
-    preview.attach(Mock(), queue)
-    preview.receive({"run": run, "phase": "thumbnail", "expires": time() + 90})
+    bar = PrintProgress()
+    scheduler = Mock()
+    bar.settings["enabled"].matrix = scheduler
+    preview.attach(Mock(), queue, bar.update_progress)
+    preview.receive({
+        "run": run,
+        "phase": "idle",
+        "expires": time() + 90,
+        "completion": 25,
+    })
+    scheduler.request_content.assert_called_once_with({"id": bar.id, "priority": 4})
+    assert bar.position == (0, 63)
+    assert np.count_nonzero(bar.get_content()[0, :, 0] == 101) == 16
+
+    preview.receive({
+        "run": run,
+        "phase": "thumbnail",
+        "expires": time() + 90,
+        "completion": 50,
+    })
     assert queued.wait(3)
-    combo = Combination(content=(preview, clock), priority=4)
+    combo = Combination(content=(preview, clock, bar), priority=4)
     frames = iter(combo)
     next(frames)
     clock_pixels = np.any(clock.get_content() != (0, 0, 0, 0), axis=-1)
@@ -63,16 +82,40 @@ def test_finished_print_releases_clock_and_expires_on_reselection(
     clock_area = combo.pixels[y : y + clock.height, x : x + clock.width]
     assert clock_pixels.any()
     assert np.array_equal(clock_area[clock_pixels], clock.get_content()[clock_pixels])
-    assert tuple(combo.pixels[-1, -1]) == (255, 0, 0, 255)
+    assert tuple(combo.pixels[-2, -1]) == (255, 0, 0, 255)
+    assert np.array_equal(combo.pixels[-1], bar.get_content()[0])
+    assert np.count_nonzero(combo.pixels[-1, :, 0] == 101) == 32
 
     preview.receive({"run": "", "phase": "idle", "expires": 0})
-    with pytest.raises(StopIteration):
-        next(frames)
+    list(frames)
+    scheduler.request_content.assert_called_with({"id": bar.id, "priority": None})
     assert combo.content_ids == ("clock",)
     assert clock.priority == 15
     with pytest.raises(StopIteration):
         next(iter(preview))
     assert preview.stop_reason == StopType.EXPIRED
+
+
+def test_progress_visibility_during_a_print(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Restore the latest progress when the independent switch turns back on.
+
+    Args:
+        monkeypatch: Isolate the content registry for this display.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    bar = PrintProgress()
+    scheduler = Mock()
+    bar.settings["enabled"].matrix = scheduler
+    bar.update_progress(25)
+    bar.settings["enabled"].on_message(raw_payload=False)
+    scheduler.request_content.assert_called_with({"id": bar.id, "priority": None})
+    bar.update_progress(75)
+    with pytest.raises(StopIteration):
+        next(iter(bar))
+
+    bar.settings["enabled"].on_message(raw_payload=True)
+    scheduler.request_content.assert_called_with({"id": bar.id, "priority": 4})
+    assert np.count_nonzero(bar.get_content()[0, :, 0] == 101) == 48
 
 
 def test_decode_centres_the_palette_and_preserves_timing(tmp_path: Path) -> None:
@@ -133,7 +176,7 @@ def test_cancelled_decode_cannot_restore_old_frames(
 
     monkeypatch.setattr(current_print, "decode_frames", slow_decode)
     preview = CurrentPrint()
-    preview.attach(Mock(), Mock())
+    preview.attach(Mock(), Mock(), Mock())
     preview.receive({"run": run, "phase": "thumbnail", "expires": time() + 90})
     try:
         assert entered.wait(3)

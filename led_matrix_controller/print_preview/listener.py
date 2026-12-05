@@ -54,6 +54,7 @@ THUMBNAIL = re.compile(
     re.DOTALL,
 )
 SPOOL_DIRECTORY = Path("/var/cache/mtrxpi-print-preview")
+FULL_PERCENT = 100
 HEADER_LIMIT = 2 * 1024 * 1024
 
 
@@ -132,6 +133,7 @@ class Listener:
         self.phase: Literal["idle", "thumbnail", "ready"] = "idle"
         self.blank_image_sent = False
         self.confirmed = 0.0
+        self.completion: float | None = None
         self.elapsed: int | None = None
         self.worker: asyncio.Task[None] | None = None
         self.directory: TemporaryDirectory[str] | None = None
@@ -143,6 +145,7 @@ class Listener:
             dumps({
                 "run": self.run_id,
                 "phase": self.phase,
+                "completion": self.completion,
                 "expires": self.confirmed + 90,
             }),
             qos=1,
@@ -163,6 +166,7 @@ class Listener:
         """Invalidate the run before terminating work and discarding its files."""
         self.file = None
         self.elapsed = None
+        self.completion = None
         self.run_id = ""
         self.phase = "idle"
         if not self.blank_image_sent:
@@ -379,7 +383,8 @@ class Listener:
                 await self.clear()
             return
 
-        elapsed = (job.get("progress") or {}).get("printTime")
+        progress = job.get("progress") or {}
+        elapsed = progress.get("printTime")
         restarted = (
             isinstance(elapsed, int)
             and self.elapsed is not None
@@ -393,6 +398,12 @@ class Listener:
             await asyncio.to_thread(directory.chmod, 0o750)
             self.run_id = directory.name
 
+        percent = progress.get("completion")
+        self.completion = (
+            percent
+            if isinstance(percent, (int, float)) and 0 <= percent <= FULL_PERCENT
+            else None
+        )
         self.confirmed = time()
         if isinstance(elapsed, int):
             self.elapsed = elapsed
