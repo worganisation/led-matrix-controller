@@ -241,7 +241,7 @@ def test_plain_text_current_content_dispatch(
     """Dispatch the actual matrix wire format through the real MQTT wrapper."""
     wrapper = object.__new__(MqttClient)
     wrapper._client = Mock()
-    wrapper._topics = set()
+    wrapper._topics = {}
     monkeypatch.setattr(processor_module, "MqttClient", lambda **_: wrapper)
     processor = processor_module.AudioProcessor()
     callbacks = {

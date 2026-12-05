@@ -56,7 +56,7 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
     mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
     first_configs = paho.publish.call_args_list.copy()
-    assert len(first_configs) == 72
+    assert len(first_configs) == 80
     assert all(
         (call.args[0].endswith("/config") or call.args[0].endswith("/state"))
         and call.kwargs["retain"]
@@ -115,6 +115,12 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
                 assert payload["command_topic"] == setting.mqtt_topic
                 assert payload["state_topic"] == f"{setting.mqtt_topic}/state"
 
+    assert (
+        configs["mtrxpi_current_print_colour"]["rgb_command_topic"]
+        == "prusa/preview/colour/set"
+    )
+    size = configs["mtrxpi_current_print_size"]
+    assert (size["min"], size["max"], size["unit_of_measurement"]) == (10, 100, "%")
     rain = configs["mtrxpi_raining_grid_rain_chance"]
     assert (rain["min"], rain["max"], rain["step"], rain["mode"]) == (
         0,
@@ -153,7 +159,7 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         for call in paho.publish.call_args_list
         if call.args[0].endswith("/state")
     }
-    assert len(initial_states) == 36
+    assert len(initial_states) == 39
     assert initial_states[setting.state_topic] == 25
     assert initial_states[rain.settings["plant_growth_chance"].state_topic] == 1
     assert initial_states[

@@ -19,6 +19,7 @@ dependencies = [
   "scipy>=1.16.0,<2.0.0",
   "typing-extensions>=4.12.2,<5.0.0",
   "wg-utilities[exceptions]>=5.17.4,<6.0.0",
+  "yarl>=1.25,<2",
 ]
 
 [tool.semantic_release]
