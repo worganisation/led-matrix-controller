@@ -14,7 +14,11 @@ The workflow fetches and runs `scripts/deploy-release.sh` from the selected rele
 
 To redeploy a published stable release containing the deployment script, run **Actions → Deploy MtrxPi Release → Run workflow** from `main` and enter its tag. Deployments to mtrxpi are serialized, and prereleases are excluded. A failed installation or health check fails the deployment; inspect the job output and service journal before retrying.
 
-Before deploying a tag that omits `print_preview.service`, run `sudo systemctl disable --now print_preview.service` on mtrxpi. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`, then deploy the selected tag. Both status commands return a nonzero exit code for these expected states. Keep the private `.env.preview` for the next preview-capable release.
+When rolling mtrxpi back to a tag that omits `print_preview.service`, prepare the Pi before running the deployment workflow.
+
+1. In the Pi checkout, add `/.env.preview` on its own line to the file named by `git rev-parse --git-path info/exclude`. This keeps the private configuration in place and the checkout clean across tag switches.
+2. Run `sudo systemctl disable --now print_preview.service`. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`. Both queries return nonzero for these expected states.
+3. Deploy the older tag. Verify `git check-ignore -v .env.preview` still reports a matching rule and `git status --porcelain --ignore-submodules=untracked` is empty before the next deployment.
 
 ## Development
 
