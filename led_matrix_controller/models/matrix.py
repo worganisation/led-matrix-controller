@@ -12,12 +12,12 @@ from queue import Empty, PriorityQueue
 from signal import SIGTERM
 from threading import Condition, RLock, Thread
 from time import monotonic, time
-from types import MappingProxyType
 from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
     Final,
+    NotRequired,
     TypedDict,
     cast,
 )
@@ -54,7 +54,7 @@ LOGGER = get_streaming_logger(__name__)
 _USE_UNSAFE_PILLOW_POINTER: Final = False
 
 
-ContentParameters = MappingProxyType[str, str]
+ContentParameters = dict[str, str]
 
 
 def _is_requested(content: ContentBase[GridView] | ContentBase[mtrx.Canvas]) -> bool:
@@ -71,7 +71,7 @@ class ContentPayload(TypedDict):
 
     id: str
     priority: float | None
-    parameters: ContentParameters
+    parameters: NotRequired[ContentParameters]
 
 
 class Dimensions(TypedDict):
@@ -236,10 +236,6 @@ class Matrix:
     """Class for displaying track information on an RGB LED Matrix."""
 
     COMBINATION_OVERRIDES: ClassVar[dict[tuple[str, ...], tuple[str, ...]]] = {
-        ("clock", "raining-grid"): (
-            "clock",
-            "raining-grid",
-        ),  # Rainfall in front of clock
         ("clock", "now-playing"): ("now-playing", "clock"),
     }
     """Overrides for content combination ordering.
@@ -312,7 +308,7 @@ class Matrix:
         self.queue_content_topic = self.mqtt_topic("queue-content")
         self.mqtt_client.add_topic_callback(
             self.queue_content_topic,
-            self._on_content_message,
+            self.request_content,
         )
 
         self.current_content_topic = self.mqtt_topic("current-content")
@@ -594,11 +590,15 @@ class Matrix:
                     self._content_queue.add(content, parameters)
 
     @process_exception(logger=LOGGER, raise_after_processing=False)
-    def _on_content_message(
+    def request_content(
         self,
         payload: ContentPayload,
     ) -> None:
-        """Add/remove content to/from the queue."""
+        """Apply a display request under the scheduler lock.
+
+        Args:
+            payload: Content identifier, priority or removal, and optional parameters.
+        """
         with self._content_lock:
             self._queue_content_message(payload)
 
@@ -717,7 +717,14 @@ class Matrix:
                     break
 
     def _sort_content(self, *content: ContentBase[Any]) -> tuple[ContentBase[Any], ...]:
-        """Sort the content by priority, or override."""
+        """Order compatible layers from background to foreground.
+
+        Args:
+            content: Requested layers in scheduler order.
+
+        Returns:
+            Draw order, with rain over the print and clock and progress on top.
+        """
         if override_ids := self.COMBINATION_OVERRIDES.get(
             tuple(sorted(c.id for c in content)),
         ):
@@ -726,7 +733,12 @@ class Matrix:
         return tuple(
             sorted(
                 content,
-                key=lambda c: (not c.IS_OPAQUE, -c.priority),
+                key=lambda c: (
+                    c.id == "print-progress",
+                    c.id == "raining-grid",
+                    not c.IS_OPAQUE,
+                    -c.priority,
+                ),
             ),
         )
 

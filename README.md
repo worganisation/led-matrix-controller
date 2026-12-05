@@ -14,6 +14,12 @@ The workflow fetches and runs `scripts/deploy-release.sh` from the selected rele
 
 To redeploy a published stable release containing the deployment script, run **Actions → Deploy MtrxPi Release → Run workflow** from `main` and enter its tag. Deployments to mtrxpi are serialized, and prereleases are excluded. A failed installation or health check fails the deployment; inspect the job output and service journal before retrying.
 
+When rolling mtrxpi back to a tag that omits `print_preview.service`, prepare the Pi before running the deployment workflow.
+
+1. In the Pi checkout, add `/.env.preview` on its own line to the file named by `git rev-parse --git-path info/exclude`. This keeps the private configuration in place and the checkout clean across tag switches.
+2. Run `sudo systemctl disable --now print_preview.service`. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`. Both queries return nonzero for these expected states.
+3. Deploy the older tag. Verify `git check-ignore -v .env.preview` still reports a matching rule and `git status --porcelain --ignore-submodules=untracked` is empty before the next deployment.
+
 ## Development
 
 Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyAudio needs PortAudio development headers (`portaudio19-dev` on Debian). The Python and NumPy versions match the Pi deployment; dependency upgrades must retain compatibility with its native matrix bindings.
@@ -97,3 +103,15 @@ A visualisation of a number of sorting algorithms.
 | `completion_display_time` | The time to display the sorted array for, in seconds |
 | `iterations` | The number of iterations to run the sorting algorithm for before expiring the content |
 | `randomize_algorithm` | Whether to randomize the algorithm on each iteration |
+
+## Prusa print preview
+
+On mtrxpi, `print_preview.service` follows the Prusa's OctoPrint MQTT events directly and checks the active job on startup, reconnect and every 30 seconds. It downloads the exact local file and its Slicer Thumbnails image from OctoPrint. A low-priority worker renders linear PrusaSlicer model extrusions into a 64×64 grayscale GIF. The display can show the thumbnail while the GIF is being generated, or for the whole print when the file cannot be rendered.
+
+Put `OCTOPRINT_URL` (the private instance base URL) and `OCTOPRINT_API_KEY` in the Pi checkout's ignored, owner-readable `.env.preview`. Use a dedicated OctoPrint account with status, file-list and file-download permissions. HTTPS requires a trusted certificate. MQTT uses the existing broker settings in `.env`. The listener needs read access to `octoPrint/event/+` and write access to `/mtrxpi/current-print/state` and `/mtrxpi/current-print/image`. The listener spools G-code privately under `/var/cache/mtrxpi-print-preview` and removes it after rendering. The controller consumes the retained state and reads the matching image under `/run/mtrxpi-print-preview` through its `daemon` group. The release installer builds the C rasterizer and installs the systemd unit. Release deployment enables and starts the companion when `.env.preview` is present. Check it with `journalctl -u print_preview.service`.
+
+Home Assistant discovers `image.mtrxpi_current_print` on the MtrxPi device. Its retained MQTT payload shows the slicer thumbnail, then the full 64×64 grayscale GIF, and a blank frame when the print ends. The matrix applies its colour and size settings locally.
+
+The display queues `current-print` and `print-progress` independently at priority 4. The progress bar fills the bottom row from left to right using elapsed print time divided by elapsed plus estimated remaining time. While OctoPrint has no usable ETA, it uses the fraction of the G-code file read. Use `switch.mtrxpi_print_progress_enabled` for the bar and the preview colour light’s power control for the GIF. Either layer can run alone or together with the clock and rain. Raindrops and plants draw over the model and clock, while the progress bar stays visible on the bottom row. A queued clock draws in front and urgent door or bell content can interrupt it. Pause keeps the preview visible. Completion, failure, cancellation or an expired 90-second lease clears the print and preserves other content. Selecting an idle preview expires it before its first frame.
+
+Home Assistant MQTT discovery provides the **Current Print Size** percentage slider and **Prusa Preview Colour** RGB picker. At 100% the model fills its longest projected dimension over the rotation. Size changes centre both preview types; the colour changes only the shaded GIF. The picker's power control hides or shows the preview. Direct MQTT clients can send a comma-separated RGB triplet such as `255,128,0` to `prusa/preview/colour/set`. The controller prepares the selected palette and size off the display loop.

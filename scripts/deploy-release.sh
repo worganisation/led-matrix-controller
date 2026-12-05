@@ -35,6 +35,12 @@ git switch --detach "$target"
 make AP="$audio_processor" install-all
 make AP="$audio_processor" restart
 
+if [[ -f .env.preview ]]; then
+  sudo systemctl enable print_preview.service
+  sudo systemctl restart print_preview.service
+  services+=(print_preview.service)
+fi
+
 for service in "${services[@]}"; do
   pid="$(systemctl show --value --property=MainPID "$service")"
   restarts="$(systemctl show --value --property=NRestarts "$service")"

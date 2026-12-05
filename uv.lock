@@ -335,6 +335,7 @@ dependencies = [
     { name = "scipy" },
     { name = "typing-extensions" },
     { name = "wg-utilities", extra = ["exceptions"] },
+    { name = "yarl" },
 ]
 
 [package.dev-dependencies]
@@ -366,6 +367,7 @@ requires-dist = [
     { name = "scipy", specifier = ">=1.16.0,<2.0.0" },
     { name = "typing-extensions", specifier = ">=4.12.2,<5.0.0" },
     { name = "wg-utilities", extras = ["exceptions"], specifier = ">=5.17.4,<6.0.0" },
+    { name = "yarl", specifier = ">=1.25,<2" },
 ]
 
 [package.metadata.requires-dev]

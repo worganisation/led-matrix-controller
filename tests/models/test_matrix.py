@@ -126,13 +126,13 @@ def test_running_rain_moves_into_combination_without_teardown(
         matrix._content_queue.add(alert, parameters)
 
     with patch.object(ContentBase, "get", return_value=combination):
-        Matrix._on_content_message(
+        Matrix.request_content(
             matrix,
             {"id": "clock", "priority": clock_priority, "parameters": parameters},
         )
 
     if alert_timing == "after":
-        Matrix._on_content_message(
+        Matrix.request_content(
             matrix,
             {"id": "gif-alert-bell", "priority": 1.0, "parameters": parameters},
         )
@@ -220,7 +220,7 @@ def test_alert_interrupts_active_rain_without_teardown(mqtt_client: MqttClient) 
     parameters = cast("ContentParameters", {})
     set_content = Mock()
 
-    Matrix._on_content_message(
+    Matrix.request_content(
         matrix,
         {"id": "gif-alert-bell", "priority": 1.0, "parameters": parameters},
     )

@@ -52,7 +52,11 @@ install-matrix:
 	$(MAKE) -C rpi-rgb-led-matrix/bindings/python build-python PYTHON=$(PYTHON)
 	$(MAKE) -C rpi-rgb-led-matrix/bindings/python install-python PYTHON=$(PYTHON)
 
+install-preview:
+	$(CC) -O3 -std=c11 -Wall -Wextra -shared -fPIC led_matrix_controller/print_preview/raster.c -o led_matrix_controller/print_preview/raster.so -lm
+
 install-service:
+	sudo cp service/print_preview.service /etc/systemd/system/
 	sudo cp service/led_matrix_controller.service /etc/systemd/system/
 
 ifeq ($(AP), 1)
@@ -66,7 +70,7 @@ install-service-ap:
 
 	sudo systemctl daemon-reload
 
-install-all:
+install-all: install-preview
 	@$(MAKE) install-python
 	@$(MAKE) install-matrix
 	@$(MAKE) install-service
