@@ -236,10 +236,6 @@ class Matrix:
     """Class for displaying track information on an RGB LED Matrix."""
 
     COMBINATION_OVERRIDES: ClassVar[dict[tuple[str, ...], tuple[str, ...]]] = {
-        ("clock", "raining-grid"): (
-            "clock",
-            "raining-grid",
-        ),  # Rainfall in front of clock
         ("clock", "now-playing"): ("now-playing", "clock"),
     }
     """Overrides for content combination ordering.
@@ -721,7 +717,14 @@ class Matrix:
                     break
 
     def _sort_content(self, *content: ContentBase[Any]) -> tuple[ContentBase[Any], ...]:
-        """Sort the content by priority, or override."""
+        """Order compatible layers from background to foreground.
+
+        Args:
+            content: Requested layers in scheduler order.
+
+        Returns:
+            Draw order, with rain over the print and clock and progress on top.
+        """
         if override_ids := self.COMBINATION_OVERRIDES.get(
             tuple(sorted(c.id for c in content)),
         ):
@@ -730,7 +733,12 @@ class Matrix:
         return tuple(
             sorted(
                 content,
-                key=lambda c: (not c.IS_OPAQUE, -c.priority),
+                key=lambda c: (
+                    c.id == "print-progress",
+                    c.id == "raining-grid",
+                    not c.IS_OPAQUE,
+                    -c.priority,
+                ),
             ),
         )
 

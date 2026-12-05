@@ -69,9 +69,6 @@ class RainingGrid(Automaton):
         State.DEAD_PLANT.state,
     )
 
-    IS_OPAQUE: ClassVar[bool] = True
-    # i.e. has a full background to overwrite previous content
-
     STATE: ClassVar[type[StateBase]] = State
 
     def stop_when_no_rain(self) -> None:

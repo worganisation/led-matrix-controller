@@ -9,10 +9,12 @@ from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from content import Clock, Combination, base, current_print
+from content import Clock, Combination, RainingGrid, base, current_print
 from content.base import StopType
 from content.current_print import CurrentPrint, decode_frames
 from content.print_progress import PrintProgress
+from content.raining_grid import State
+from models.matrix import Matrix
 from PIL import Image
 
 if TYPE_CHECKING:
@@ -190,3 +192,42 @@ def test_cancelled_decode_cannot_restore_old_frames(
         next(iter(preview))
     assert preview.stop_reason is StopType.EXPIRED
     assert preview.get_content().shape == (64, 64, 4)
+
+
+def test_rain_over_print_preserves_background_and_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Composite rain over model pixels, revealing the model when a drop moves.
+
+    Args:
+        monkeypatch: Isolate the content registry for this display.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    preview = CurrentPrint(priority=1)
+    preview.pixels = np.full((64, 64, 4), (10, 20, 30, 255))
+    rain = RainingGrid(priority=20)
+    clock = Clock(priority=15)
+    bar = PrintProgress(priority=30)
+    bar.settings["enabled"].matrix = Mock()
+    bar.update_progress(50)
+
+    matrix = Mock(spec=Matrix, COMBINATION_OVERRIDES=Matrix.COMBINATION_OVERRIDES)
+    assert Matrix._sort_content(matrix, bar, rain, preview, clock) == (
+        preview,
+        clock,
+        rain,
+        bar,
+    )
+    combo = Combination(content=(preview, rain, bar))
+    rain.pixels[10, 10] = rain.pixels[-1, 0] = State.RAINDROP.state
+
+    for layer in combo.content:
+        combo._composite(layer)
+    assert tuple(combo.pixels[10, 10]) == State.RAINDROP.color
+    assert tuple(combo.pixels[10, 11]) == (10, 20, 30, 255)
+    assert np.array_equal(combo.pixels[-1], bar.get_content()[0])
+
+    rain.pixels[10, 10] = State.NULL.state
+    for layer in combo.content:
+        combo._composite(layer)
+    assert tuple(combo.pixels[10, 10]) == (10, 20, 30, 255)
