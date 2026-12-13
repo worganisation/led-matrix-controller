@@ -1,12 +1,14 @@
-"""Prepare 64x64 print-bed frames away from the panel's refresh loop."""
+"""Prepare one orthographic view of the Prusa, its moving bed and the deposit."""
 
 from __future__ import annotations
 
-import math
+from itertools import starmap
 from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image, ImageDraw
+from print_preview.protocol import ACTIVE_POLL
+from print_preview.render import Projection
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -14,119 +16,167 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 PARK_FRAMES = 10
-SWEEP_FRAMES = 28
-VISIBLE_SHADE = 28
+BUILD_FPS = 16
 AMBER = (252, 160, 55)
 GREEN = (46, 238, 166)
+BACKGROUND = (2, 3, 5)
+POST = 1.14
+PARKED = (0.94, 0.0, 5.0)
 
 
-def bed(back: int, fraction: float, *, finished: bool) -> Image.Image:
-    """Draw the gridded build plate, contact shadow and inset status strip.
+def plate(view: Projection) -> Image.Image:
+    """Draw the plate centred on the same origin and axes as the model.
 
     Args:
-        back: Projected rear edge of the plate.
-        fraction: Fraction of the file read.
-        finished: Whether OctoPrint confirmed this job succeeded.
+        view: Projection from the print worker.
 
     Returns:
-        Stationary RGB background for the job.
+        The gridded plate with transparent surroundings for Y travel.
     """
-    image = Image.new("RGB", (64, 64), "#020305")
+    image = Image.new("RGBA", (64, 64))
     draw = ImageDraw.Draw(image)
-    for left in (8, 49):
-        draw.rectangle((left, 58, left + 6, 60), "#1e2734")
+    corners = list(starmap(view.point, ((-1, 1), (1, 1), (1, -1), (-1, -1))))
+    for drop in (3, 2, 1):
+        draw.polygon([(x, y + drop) for x, y in corners], "#23394f")
 
-    draw.rectangle((3, 54, 60, 58), "#18283a")
-    draw.polygon([(7, back), (56, back), (61, 54), (2, 54)], "#172231")
-    for i in range(1, 8):
-        x = round(7 + 49 * i / 8)
-        draw.line((x, back, round(2 + 59 * i / 8), 54), "#213245")
-        y = round(back + (54 - back) * i / 8)
-        edge = 7 - round(5 * i / 8)
-        draw.line((edge, y, 63 - edge, y), "#213245")
+    draw.polygon(corners, "#101a29")
+    for index in range(-3, 4):
+        coord = index / 4
+        draw.line([view.point(coord, -1), view.point(coord, 1)], "#1d3044")
+        draw.line([view.point(-1, coord), view.point(1, coord)], "#1d3044")
 
-    draw.line((2, 54, 7, back, 56, back, 61, 54), "#40536a")
-    draw.line((2, 54, 61, 54), "#74869b")
-    draw.line((6, 58, 57, 58), "#344454")
-    draw.line((8, 56, 55, 56), "#2c3947")
+    draw.line([*corners, corners[0]], "#364f69")
+    draw.line(corners[1:3], "#536d87")
+    draw.line(corners[2:], "#8597ac")
+
+    return image
+
+
+def base(view: Projection, fraction: float, *, finished: bool) -> Image.Image:
+    """Place the Y guides, fixed chassis and progress indicator under the plate.
+
+    Args:
+        view: Shared orthographic projection.
+        fraction: Fraction of the job file read.
+        finished: Whether the job succeeded.
+
+    Returns:
+        Stationary RGB background.
+    """
+    image = Image.new("RGB", (64, 64), BACKGROUND)
+    draw = ImageDraw.Draw(image)
+    for side in (-0.87, 0.87):
+        ends = [view.point(x, side, -5) for x in (-1, 1)]
+        draw.line(ends, "#192635", width=3)
+        draw.line([(x, y - 1) for x, y in ends], "#374b60")
+        for x, y in ends:
+            draw.rectangle((x - 1, y + 1, x + 1, y + 3), "#263348")
+
+    for rail in (-0.63, 0.63):
+        ends = [view.point(rail, y, -4) for y in (-1, 1)]
+        draw.line(ends, "#475b71")
+        draw.line([(x, y + 1) for x, y in ends], "#202b3d")
+
+    draw.line((8, 60, 55, 60), "#2c3947")
     if width := round(48 * fraction):
-        draw.line((8, 56, 7 + width, 56), GREEN if finished else AMBER)
+        draw.line((8, 60, 7 + width, 60), GREEN if finished else AMBER)
 
-    rows, cols = np.ogrid[:64, :64]
-    fade = 0.48 + 0.52 * np.clip((rows - back) / (53 - back), 0, 1)
-    shadow = np.maximum(0, 1 - ((cols - 31.5) / 23) ** 2 - ((rows - 50) / 5) ** 2)
-
-    return Image.fromarray(
-        np.uint8(np.asarray(image) * (fade * (1 - 0.78 * shadow))[:, :, None]),
-    )
+    return image
 
 
-def carriage(
-    plate: Image.Image,
-    model: Image.Image,
-    point: tuple[int, int],
-) -> Image.Image:
-    """Layer the carriage rails behind the part and the nozzle over its surface.
+def gantry(draw: ImageDraw.ImageDraw, view: Projection, lift: float) -> None:
+    """Mount the X rail on fixed uprights at the current layer height.
 
     Args:
-        plate: Background with the current progress strip.
-        model: Transparent shaded extrusion layer.
-        point: Screen coordinates of the nozzle tip.
-
-    Returns:
-        RGB frame with the projected printhead.
+        draw: Scene drawing surface.
+        view: Projection shared with the bed.
+        lift: Projected nozzle height above the plate.
     """
-    x, y = point
-    rail = y - 6
-    image = plate.copy()
-    draw = ImageDraw.Draw(image)
-    for left in (3, 59):
-        draw.line((left, 2, left, 50), "#44576c")
-        draw.line((left + 1, 2, left + 1, 50), "#21303f")
+    top = view.base - POST * view.xy - 3
+    beam = [view.point(side, 0, top) for side in (-POST, POST)]
+    draw.line(beam, "#26394c", width=2)
+    draw.line([(x, y - 1) for x, y in beam], "#42566c")
 
-    draw.line((2, rail, 61, rail), "#67798c")
-    draw.line((2, rail + 1, 61, rail + 1), "#263244")
-    for left in (2, 59):
-        draw.rectangle((left, rail - 1, left + 2, rail + 2), "#4a5f71")
+    ends = []
+    for side in (-POST, POST):
+        x, y = view.point(side, 0, top)
+        foot = view.point(side, 0, -3)[1]
+        draw.rectangle((x - 1, foot - 1, x + 1, foot + 1), "#384c62")
+        draw.line((x, y, x, foot), "#516782")
+        draw.line((x + 1, y, x + 1, foot), "#21364a")
+        draw.line((x, y, x + 1, y), "#8ba4b9")
+        ends.append(view.point(side, 0, lift + 6))
 
-    image.paste(model, mask=model)
-    draw.rectangle((x - 3, y - 8, x + 3, y - 4), "#121929", "#ff7227")
-    draw.line((x - 3, y - 8, x + 3, y - 8), AMBER)
-    draw.line((x - 1, y - 6, x + 1, y - 6), "#88fff5")
+    draw.line([(x, y + 1) for x, y in ends], "#27384d")
+    draw.line(ends, "#8297ad")
+    for x, y in ends:
+        draw.rectangle((x - 1, y - 1, x + 1, y + 2), "#4f657d")
+        draw.point((x, y), "#adbece")
+
+
+def nozzle(draw: ImageDraw.ImageDraw, tip: tuple[int, int]) -> None:
+    """Draw the angled carriage housing and brass nozzle.
+
+    Args:
+        draw: Scene drawing surface.
+        tip: Projected endpoint of an actual deposition move.
+    """
+    x, y = tip
+    draw.polygon(
+        [(x - 3, y - 8), (x + 1, y - 7), (x + 1, y - 3), (x - 3, y - 4)],
+        "#151e32",
+        "#ff7427",
+    )
+    draw.polygon(
+        [(x + 2, y - 7), (x + 3, y - 8), (x + 3, y - 4), (x + 2, y - 3)],
+        "#a63b14",
+    )
+    draw.line((x - 3, y - 8, x, y - 9, x + 3, y - 8, x + 1, y - 7), AMBER)
+    draw.line((x - 2, y - 6, x, y - 6), "#88fff5")
     draw.line((x - 2, y - 3, x + 2, y - 3), "#8496ad")
     draw.line((x - 1, y - 2, x + 1, y - 2), AMBER)
     draw.point((x, y - 1), "#ffec83")
     draw.point((x, y), "#fff6c8")
 
-    return image
 
-
-def sweep(shade: NDArray[np.uint8]) -> list[tuple[int, int]]:
-    """Trace the visible upper edge of the current deposit with a stylised head.
+def scene(
+    view: Projection,
+    bed: Image.Image,
+    model: Image.Image,
+    pose: tuple[float, float, float],
+    fraction: float,
+    *,
+    finished: bool = False,
+    fade: float = 0,
+) -> Image.Image:
+    """Move the plate with the part beneath a carriage constrained to X and Z.
 
     Args:
-        shade: Shaded model at the last confirmed file position.
+        view: Projection from the print worker.
+        bed: Centred plate.
+        model: Deposited material in its centred pose.
+        pose: Carriage X, commanded Y and projected Z lift.
+        fraction: Fraction of the file read.
+        finished: Whether this print succeeded.
+        fade: Fraction of the printer frame to hide during parking.
 
     Returns:
-        One eased sweep across visible columns, or a parked head before deposition.
+        RGB scene with a stationary progress indicator.
     """
-    visible = shade > VISIBLE_SHADE
-    rows, cols = np.nonzero(visible)
-    if not len(cols):
-        return [(58, 10)]
+    x, y, lift = pose
+    slide = (-round(y * view.yx), -round(y * view.yy))
+    image = base(view, fraction, finished=finished)
+    image.paste(bed, slide, bed)
+    image.paste(model, slide, model)
+    if fade == 1:
+        return image
 
-    top = rows.min()
-    near = cols[rows <= top + max(4, (rows.max() - top) * 0.34)]
-    left, right = int(near.min()), int(near.max())
-    points = []
-    for index in range(SWEEP_FRAMES):
-        phase = math.sin(math.tau * index / SWEEP_FRAMES)
-        x = round((left + right) / 2 + (right - left) * 0.44 * phase)
-        column = visible[:, x - 1 : x + 2].any(axis=1)
-        y = min(int(column.argmax()), top + 4) if column.any() else top
-        points.append((x, max(9, y - 1)))
+    clear = image.copy() if fade else None
+    draw = ImageDraw.Draw(image)
+    gantry(draw, view, lift)
+    nozzle(draw, view.point(x, 0, lift))
 
-    return points
+    return Image.blend(image, clear, fade) if clear else image
 
 
 def filament_palette(colour: tuple[int, int, int]) -> NDArray[np.uint8]:
@@ -159,34 +209,6 @@ def filament_palette(colour: tuple[int, int, int]) -> NDArray[np.uint8]:
     return np.column_stack((palette, alpha)).astype(np.uint8)
 
 
-def park_head(
-    plate: Image.Image,
-    model: Image.Image,
-    point: tuple[int, int],
-) -> list[Image.Image]:
-    """Slide the head clear and fade the gantry before the first turn.
-
-    Args:
-        plate: Completed print bed.
-        model: Shaded final part in the build orientation.
-        point: Nozzle position at the top of the model.
-
-    Returns:
-        The one-off parking sequence.
-    """
-    frames = []
-    x, y = point
-    still = plate.copy()
-    still.paste(model, mask=model)
-    for index in range(PARK_FRAMES):
-        park = min(1, index / 7)
-        tip = (round(x + (58 - x) * park), round(y + (10 - y) * park))
-        image = carriage(plate, model, tip)
-        frames.append(Image.blend(image, still, max(0, (index - 6) / 4)))
-
-    return frames
-
-
 def fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
     """Centre a prepared scene at the selected size.
 
@@ -209,24 +231,127 @@ def fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
     return np.array(canvas)
 
 
+def toolpath(
+    motion: NDArray[np.void],
+    start: int | None,
+    stop: int,
+) -> list[tuple[int, tuple[float, float, float]]]:
+    """Resample only the deposition moves between two confirmed file positions.
+
+    Args:
+        motion: Byte-indexed nozzle coordinates for this job.
+        start: Previous confirmed position, or None on first display.
+        stop: Latest confirmed position.
+
+    Returns:
+        Ordered file offsets and poses for one pass, holding the endpoint on stalls.
+    """
+    offsets = motion["offset"]
+    last = int(np.searchsorted(offsets, stop, side="right")) - 1
+    if last < 0:
+        return [(stop, PARKED)]
+
+    first = (
+        last
+        if start is None
+        else max(0, int(np.searchsorted(offsets, start, side="right")) - 1)
+    )
+    if first >= last:
+        x, y, lift = motion["xyz"][last]
+        return [(stop, (float(x), float(y), float(lift)))]
+
+    # Sample by distance so that a long straight extrusion moves smoothly, too.
+    points = motion["xyz"][first : last + 1]
+    distance = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
+    lengths = np.concatenate(([0.0], np.cumsum(distance, dtype=float)))
+    ticks = np.linspace(0, lengths[-1], BUILD_FPS * ACTIVE_POLL)
+    xs, ys, lifts = (np.interp(ticks, lengths, values) for values in points.T)
+    reached = np.searchsorted(lengths, ticks, side="right") - 1
+    positions = offsets[first + reached]
+    positions[-1] = stop
+
+    return [
+        (int(pos), (float(x), float(y), float(lift)))
+        for pos, x, y, lift in zip(positions, xs, ys, lifts, strict=True)
+    ]
+
+
+def finished_frames(
+    directory: Path,
+    view: Projection,
+    bed: Image.Image,
+    lookup: NDArray[np.uint8],
+    pose: tuple[float, float, float],
+) -> list[Image.Image]:
+    """Lift the nozzle, slide it clear and centre the plate before the orbit.
+
+    Args:
+        directory: Current print's assets.
+        view: Common panel projection.
+        bed: Centred build plate.
+        lookup: Filament palette.
+        pose: Endpoint of the final extrusion.
+
+    Returns:
+        Parking sequence followed by one turn of the finished model.
+
+    Raises:
+        OSError: The finished model is missing.
+        ValueError: Its frame data is invalid.
+    """  # ruff: ignore[docstring-extraneous-exception] — NumPy propagates file I/O errors.
+    orbit = np.load(directory / "turn.npy")
+    if not len(orbit) or orbit.shape[1:] != (64, 64):
+        raise ValueError("Invalid finished model")
+
+    model = Image.fromarray(lookup[orbit[0]])
+    frames = []
+    x, y, lift = pose
+    for index in range(PARK_FRAMES):
+        travel = max(0, min(1, (index - 2) / 5))
+        parked = (
+            x + (PARKED[0] - x) * travel,
+            y * (1 - travel),
+            lift + 3 * min(1, index / 2),
+        )
+        frames.append(
+            scene(
+                view,
+                bed,
+                model,
+                parked,
+                1,
+                finished=True,
+                fade=max(0, (index - 6) / 4),
+            ),
+        )
+
+    for shade in orbit:
+        model = Image.fromarray(lookup[shade])
+        frames.append(scene(view, bed, model, PARKED, 1, finished=True, fade=1))
+
+    return frames
+
+
 def prepare_frames(
     directory: Path,
     position: int,
-    fraction: float,
+    file_size: int,
     colour: tuple[int, int, int],
     size: int,
     *,
     finished: bool,
+    previous_position: int | None = None,
 ) -> tuple[NDArray[np.uint8], ...]:
-    """Select only deposited geometry and prepare a sweep or a single park and orbit.
+    """Prepare the actual toolpath interval or the completed print's orbit.
 
     Args:
         directory: Confirmed run's immutable local assets.
         position: Last byte position confirmed by OctoPrint.
-        fraction: Fraction of the job file read.
+        file_size: Length of the active G-code in bytes.
         colour: Owner's selected filament highlight colour.
         size: Percentage of the panel to fill.
         finished: Whether this exact run completed successfully.
+        previous_position: Beginning of a newly confirmed interval.
 
     Returns:
         RGBA frames ready to send to the compositor.
@@ -236,25 +361,18 @@ def prepare_frames(
         ValueError: The selected asset is invalid.
     """  # ruff: ignore[docstring-extraneous-exception] — NumPy propagates file I/O errors.
     build = np.load(directory / "build.npy", mmap_mode="r")
-    index = int(np.searchsorted(build["offset"], position, side="right")) - 1
-    stage = build[index]
-    plate = bed(int(stage["back"]), fraction, finished=finished)
-
+    motion = np.load(directory / "motion.npy", mmap_mode="r")
+    view = Projection(*map(float, build["view"][0]))
+    bed = plate(view)
     lookup = filament_palette(colour)
-    model = Image.fromarray(lookup[stage["shade"]])
-    points = sweep(stage["shade"])
-    if not finished:
-        return tuple(fit(carriage(plate, model, point), size) for point in points)
-
-    frames = park_head(plate, model, points[0])
-    orbit = np.load(directory / "turn.npy")
-    if not len(orbit) or orbit.shape[1:] != (64, 64):
-        raise ValueError("Invalid finished model")
-
-    for shade in orbit:
-        image = plate.copy()
-        model = Image.fromarray(lookup[shade])
-        image.paste(model, mask=model)
-        frames.append(image)
+    path = toolpath(motion, previous_position, position)
+    if finished:
+        frames = finished_frames(directory, view, bed, lookup, path[-1][1])
+    else:
+        frames = []
+        for offset, pose in path:
+            index = int(np.searchsorted(build["offset"], offset, side="right")) - 1
+            model = Image.fromarray(lookup[build["shade"][index]])
+            frames.append(scene(view, bed, model, pose, position / file_size))
 
     return tuple(fit(image, size) for image in frames)

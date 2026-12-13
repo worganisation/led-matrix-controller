@@ -9,7 +9,7 @@ import sys
 from array import array
 from itertools import starmap
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from PIL import Image
@@ -31,6 +31,8 @@ MODEL_ROLES = {
 }
 SIDE = 256
 BUILD_STEPS = 1024
+MAX_POSES = 65536
+AZIMUTH = math.radians(-65)
 FRAME_COUNT = 80
 FRAME_DURATION_MS = 100
 
@@ -113,16 +115,51 @@ def read_print(gcode: Path) -> tuple[NDArray[np.float32], NDArray[np.uint64]]:  
     return np.asarray(roads).reshape(-1, 8), np.asarray(offsets, dtype=np.uint64)
 
 
-def camera(
-    roads: NDArray[np.float32],
-) -> tuple[NDArray[np.float32], float, float]:
-    """Fit every angle to the bed with a common axis and room for the carriage.
+class Projection(NamedTuple):
+    """Orthographic bed origin and projected half-axes in panel pixels."""
+
+    base: float
+    xx: float
+    xy: float
+    yx: float
+    yy: float
+
+    def point(self, x: float, y: float, lift: float = 0) -> tuple[int, int]:
+        """Project a printer coordinate in the native rasteriser's camera.
+
+        Args:
+            x: Carriage position in half-bed widths from centre.
+            y: Depth in half-bed lengths from centre.
+            lift: Vertical displacement already projected to panel pixels.
+
+        Returns:
+            Nearest panel pixel to the projected point.
+        """
+        return (
+            round(31.5 + x * self.xx + y * self.yx),
+            round(self.base + x * self.xy + y * self.yy - lift),
+        )
+
+
+class Camera(NamedTuple):
+    """Shared framing of the model, moving plate and carriage."""
+
+    center: NDArray[np.float32]
+    elevation: float
+    scale: float
+    radius: float
+    floor: float
+    view: Projection
+
+
+def camera(roads: NDArray[np.float32]) -> Camera:
+    """Fit the orbit and the full fore-aft travel of the build plate.
 
     Args:
         roads: Extrusions in print order.
 
     Returns:
-        World-space camera centre, elevation in radians and pixels per millimetre.
+        Native camera parameters and the corresponding projected plate.
 
     Raises:
         ValueError: The extrusion dimensions or coordinates are invalid.
@@ -132,20 +169,60 @@ def camera(
 
     endpoints = np.concatenate((roads[:, :3], roads[:, 3:6]))
     center = (endpoints.min(axis=0) + endpoints.max(axis=0)) / 2
-    radius = float(
-        np.linalg.norm(endpoints[:, :2] - center[:2], axis=1).max()
-        + roads[:, 6].max() / 2,
-    )
+    xy = endpoints[:, :2] - center[:2]
+    radius = 1.07 * float(np.linalg.norm(xy, axis=1).max() + roads[:, 6].max() / 2)
     floor = float((np.minimum(roads[:, 2], roads[:, 5]) - roads[:, 7]).min())
     height = float(endpoints[:, 2].max()) - floor
+    elevation = math.radians(max(21, 39 - 17 * height / radius))
 
-    # Look down further on flat parts. Keep the front of the footprint at row 53.
-    elevation = math.radians(max(23, 49 - 35 * height / (2 * radius)))
-    depth = 2 * radius * math.sin(elevation)
-    scale = min(52 / (2 * radius), 43 / (depth + height * math.cos(elevation)))
-    center[2] = floor + (21 / scale - depth / 2) / math.cos(elevation)
+    # The Prusa moves the plate opposite to the Y coordinate of the nozzle.
+    travel = radius + float(abs(xy[:, 1]).max())
+    right, forward = -math.sin(AZIMUTH), math.cos(AZIMUTH)
+    depth = (radius * forward + travel * right) * math.sin(elevation)
+    scale = min(
+        29 / (radius * right + travel * forward),
+        24 / depth,
+        43
+        / (depth + radius * forward * math.sin(elevation) + height * math.cos(elevation)),
+    )
+    base = 54 - depth * scale
+    center[2] = floor + (base - 31.5) / (scale * math.cos(elevation))
+    half = radius * scale
+    view = Projection(
+        base,
+        half * right,
+        half * forward * math.sin(elevation),
+        half * forward,
+        -half * right * math.sin(elevation),
+    )
 
-    return center, elevation, scale * SIDE / 64
+    return Camera(center, elevation, scale, radius, floor, view)
+
+
+def motion(
+    roads: NDArray[np.float32],
+    offsets: NDArray[np.uint64],
+    lens: Camera,
+) -> NDArray[np.void]:
+    """Index real extrusion endpoints separately from the less frequent model images.
+
+    Args:
+        roads: Model segments in deposition order.
+        offsets: End byte position of each segment.
+        lens: Camera shared with the native render.
+
+    Returns:
+        Bounded table of file positions, normalised X/Y and projected Z lift.
+    """
+    indices = np.linspace(0, len(roads) - 1, min(len(roads), MAX_POSES), dtype=int)
+    poses = np.empty(len(indices), dtype=[("offset", "u8"), ("xyz", "f4", 3)])
+    poses["offset"] = offsets[indices]
+    poses["xyz"][:, :2] = (roads[indices, 3:5] - lens.center[:2]) / lens.radius
+    poses["xyz"][:, 2] = (
+        (roads[indices, 5] - lens.floor) * lens.scale * math.cos(lens.elevation)
+    )
+
+    return poses
 
 
 def render(gcode: Path, output: Path) -> None:
@@ -182,10 +259,10 @@ def render(gcode: Path, output: Path) -> None:
     )
     rasterizer.render.restype = None
 
-    center, elevation, scale = camera(roads)
+    lens = camera(roads)
+    np.save(output.with_name("motion.npy"), motion(roads, offsets, lens))
     depth = np.full((SIDE, SIDE), -np.inf, dtype=np.float32)
     shades = np.zeros((SIDE, SIDE), dtype=np.uint8)
-    angle = math.radians(-55)
 
     def draw(segments: NDArray[np.float32], azimuth: float) -> Image.Image:
         """Accumulate extrusions into the depth buffer and sample the panel.
@@ -200,10 +277,10 @@ def render(gcode: Path, output: Path) -> None:
         rasterizer.render(
             segments,
             len(segments),
-            center,
+            lens.center,
             azimuth,
-            elevation,
-            scale,
+            lens.elevation,
+            lens.scale * SIDE / 64,
             SIDE,
             SIDE,
             depth,
@@ -220,14 +297,14 @@ def render(gcode: Path, output: Path) -> None:
         dtype=[
             ("offset", "u8"),
             ("shade", "u1", (64, 64)),
-            ("back", "u1"),
+            ("view", "f4", 5),
         ],
     )
-    build["back"] = round(54 - 57 * math.sin(elevation))
+    build["view"] = lens.view
     start = 0
     for index, stop in enumerate(stops, 1):
         build["offset"][index] = offsets[stop - 1]
-        build["shade"][index] = draw(roads[start:stop], angle)
+        build["shade"][index] = draw(roads[start:stop], AZIMUTH)
         start = stop
 
     if not build["shade"][-1].any():
@@ -238,7 +315,7 @@ def render(gcode: Path, output: Path) -> None:
     for index in range(1, FRAME_COUNT):
         depth.fill(-np.inf)
         shades.fill(0)
-        frames.append(draw(roads, angle + math.tau * index / FRAME_COUNT))
+        frames.append(draw(roads, AZIMUTH + math.tau * index / FRAME_COUNT))
 
     np.save(
         output.with_name("turn.npy"),

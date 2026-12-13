@@ -15,7 +15,8 @@ from content.current_print import CurrentPrint
 from content.print_progress import PrintProgress
 from content.raining_grid import State
 from models.matrix import Matrix
-from print_preview.bed import AMBER, GREEN, prepare_frames
+from print_preview.bed import AMBER, GREEN, POST, prepare_frames, toolpath
+from print_preview.render import Projection, camera, motion
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -35,14 +36,19 @@ def build_assets(directory: Path) -> None:
         dtype=[
             ("offset", "u8"),
             ("shade", "u1", (64, 64)),
-            ("back", "u1"),
+            ("view", "f4", 5),
         ],
     )
     stages["offset"] = [0, 20, 70]
-    stages["back"] = 30
+    stages["view"] = Projection(40, 18, 4, 8, -10)
     stages["shade"][1:, 38:48, 16:48] = 171
     stages["shade"][2, 20:38, 16:32] = 171
     np.save(directory / "build.npy", stages)
+    poses = np.array(
+        [(20, (-0.6, 0, 1)), (50, (0.6, 0, 1)), (70, (0.7, 0, 2))],
+        dtype=[("offset", "u8"), ("xyz", "f4", 3)],
+    )
+    np.save(directory / "motion.npy", poses)
     final = stages["shade"][2]
     np.save(directory / "turn.npy", np.stack([final, np.fliplr(final)]))
 
@@ -112,7 +118,7 @@ def test_finished_print_releases_clock_and_expires_on_reselection(
     assert clock_pixels.any()
     assert np.array_equal(clock_area[clock_pixels], clock.get_content()[clock_pixels])
     assert tuple(combo.pixels[42, 24]) == (255, 0, 0, 255)
-    assert np.count_nonzero(np.all(combo.pixels[56, :, :3] == AMBER, axis=1)) == 24
+    assert np.count_nonzero(np.all(combo.pixels[60, :, :3] == AMBER, axis=1)) == 24
 
     preview._power("OFF")
     scheduler.request_content.assert_called_with({"id": bar.id, "priority": 4})
@@ -159,22 +165,60 @@ def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
     folder = tmp_path / "stages"
     build_assets(folder)
     colour = (255, 128, 0)
-    early = prepare_frames(folder, 69, 0.69, colour, 100, finished=False)
-    late = prepare_frames(folder, 70, 0.70, colour, 100, finished=False)
-    small = prepare_frames(folder, 70, 0.70, colour, 50, finished=False)
+    empty = prepare_frames(folder, 0, 100, colour, 100, finished=False)
+    early = prepare_frames(folder, 69, 100, colour, 100, finished=False)
+    late = prepare_frames(folder, 70, 100, colour, 100, finished=False)
+    small = prepare_frames(folder, 70, 100, colour, 50, finished=False)
 
     assert tuple(early[0][42, 22, :3]) == colour
-    assert np.array_equal(early[0][26, 22], early[0][26, 10])
+    assert np.array_equal(early[0][26, 22], empty[0][26, 22])
     assert tuple(late[0][26, 22, :3]) == colour
-    assert tuple(small[0][30, 27, :3]) == colour
+    assert tuple(small[0][36, 28, :3]) == colour
     assert tuple(small[0][0, 0]) == (0, 0, 0, 255)
+
+
+def test_toolpath_follows_axes_at_constant_layer_height() -> None:
+    """Trace a T without raising the rail until an actual layer change."""
+    roads = np.array(
+        [
+            [-20, -10, 0.2, -20, 10, 0.2, 0.4, 0.2],
+            [-20, 10, 0.2, 20, 10, 0.2, 0.4, 0.2],
+            [20, 10, 0.2, 0, 10, 0.2, 0.4, 0.2],
+            [0, 10, 0.2, 0, -10, 0.2, 0.4, 0.2],
+            [0, -10, 5, 0, 10, 5, 0.4, 0.2],
+        ],
+        dtype=np.float32,
+    )
+    lens = camera(roads)
+    poses = motion(roads, np.array([10, 20, 30, 40, 50], dtype=np.uint64), lens)
+    path = toolpath(poses, 10, 49)
+    view = lens.view
+
+    rails = {
+        (view.point(-POST, 0, z + 6), view.point(POST, 0, z + 6)) for _, (_, _, z) in path
+    }
+    assert len(rails) == 1
+    left, right = next(iter(rails))
+    assert left[0] < right[0]
+    assert left[1] < right[1]
+
+    tips = {view.point(x, 0, z) for _, (x, _, z) in path}
+    assert len(tips) > 10
+    for _, (x, y, z) in path:
+        tip = view.point(x, 0, z)
+        deposit = view.point(x, y, z)
+        assert abs(tip[0] - (deposit[0] - round(view.yx * y))) <= 1
+        assert abs(tip[1] - (deposit[1] - round(view.yy * y))) <= 1
+
+    raised = toolpath(poses, 49, 50)[-1][1]
+    assert view.point(-POST, 0, raised[2] + 6)[1] < left[1]
 
 
 def test_pause_interrupt_resume_and_park(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Freeze a sweep and pick up the latest deposit when a notification ends.
+    """Freeze the carriage and pick up new deposits when a notification ends.
 
     Args:
         tmp_path: Isolated runtime directory.
@@ -193,7 +237,7 @@ def test_pause_interrupt_resume_and_park(
         "run": run,
         "phase": "ready",
         "size": 100,
-        "position": 30,
+        "position": 50,
         "expires": time() + 90,
     }
 
@@ -209,9 +253,11 @@ def test_pause_interrupt_resume_and_park(
         next(iter(preview))
         return preview.get_content().copy()
 
+    preview.receive({**lease, "position": 30})
+    display()
     preview.receive(lease)
     initial = display()
-    now = 0.3
+    now = 0.6
     preview.receive({**lease, "paused": True})
     paused = display()
     assert np.any(initial != paused)
@@ -220,21 +266,24 @@ def test_pause_interrupt_resume_and_park(
 
     preview.stop(StopType.PRIORITY, reset_priority=False)
     preview.receive({**lease, "position": 100})
-    now += 1
+    display()
+    now += 3
     resumed = display()
+    now += 2
+    assert np.array_equal(resumed, display())
     assert tuple(resumed[26, 22, :3]) == current_print.MINT
-    assert tuple(resumed[56, 55, :3]) == AMBER
+    assert tuple(resumed[60, 55, :3]) == AMBER
     queue.assert_called_once_with(4)
 
     preview.receive({**lease, "phase": "finished", "position": 100})
-    assert tuple(display()[56, 55, :3]) == GREEN
+    assert tuple(display()[60, 55, :3]) == GREEN
     now += 1
     first = display()
     now += 0.15
     second = display()
     assert tuple(first[26, 22, :3]) == current_print.MINT
     assert tuple(second[26, 42, :3]) == current_print.MINT
-    assert tuple(second[56, 55, :3]) == GREEN
+    assert tuple(second[60, 55, :3]) == GREEN
 
     preview.receive({**lease, "run": "d" * 32 + "-other", "phase": "idle"})
     queue.assert_called_with(None)
@@ -265,26 +314,36 @@ def test_cancelled_decode_cannot_restore_old_frames(
     def slow_decode(
         path: Path,
         position: int,
-        fraction: float,
+        file_size: int,
         colour: tuple[int, int, int],
         size: int,
         *,
         finished: bool,
+        previous_position: int | None,
     ) -> tuple[NDArray[np.uint8], ...]:
         """Hold a valid decoded asset until its owning run has ended.
 
         Args:
             path: Run's preview directory.
             position: Confirmed file offset.
-            fraction: File progress fraction.
+            file_size: Current job length.
             colour: Desired model RGB colour.
             size: Selected percentage of the panel.
             finished: Whether to park and turn the finished print.
+            previous_position: Start of the confirmed interval.
 
         Returns:
             Frames awaiting publication.
         """
-        result = prepare_frames(path, position, fraction, colour, size, finished=finished)
+        result = prepare_frames(
+            path,
+            position,
+            file_size,
+            colour,
+            size,
+            finished=finished,
+            previous_position=previous_position,
+        )
         entered.set()
         assert release.wait(3)
         return result
