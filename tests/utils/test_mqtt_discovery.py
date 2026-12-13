@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import pytest
 from content.audio_visualiser import AudioVisualiser
 from content.clock import Clock
+from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
 from content.setting import (
     FrequencySetting,
@@ -215,6 +216,10 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     )
     size = configs["mtrxpi_current_print_size"]
     assert (size["min"], size["max"], size["unit_of_measurement"]) == (10, 100, "%")
+    view = configs["mtrxpi_current_print_view"]
+    assert view["default_entity_id"] == "select.mtrxpi_current_print_view"
+    assert view["options"] == ["Live Print Bed", "Spinning Model"]
+    assert view["retain"]
     rate = configs["mtrxpi_current_print_frame_rate"]
     assert (rate["min"], rate["max"], rate["step"], rate["unit_of_measurement"]) == (
         1,
@@ -352,6 +357,38 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         if call.args[0].endswith("/state")
     }
     assert current_states[setting.state_topic] == pytest.approx(2.8)
+
+
+def test_print_view_command(mqtt_client: MqttClient) -> None:
+    """Restore a saved view and report only valid selections to Home Assistant.
+
+    Args:
+        mqtt_client: Disconnected client with real MQTT callback dispatch.
+    """
+    preview = CurrentPrint()
+    setting = preview.settings["view"]
+    setting.matrix = Mock()
+    register_discovery(mqtt_client, [preview])
+    mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+    paho = cast("Mock", mqtt_client._client)
+    callback = paho.message_callback_add.call_args.args[1]
+    message = MQTTMessage(topic=setting.mqtt_topic.encode())
+    message.retain = True
+    assert setting.value == "live_print_bed"
+
+    message.payload = b'"spinning_model"'
+    callback(paho, None, message)
+    assert setting.value == "spinning_model"
+    assert paho.publish.call_args.args == (setting.state_topic, '"spinning_model"')
+
+    message.payload = b'"unknown"'
+    callback(paho, None, message)
+    assert setting.value == "spinning_model"
+
+    message.payload = b'"live_print_bed"'
+    callback(paho, None, message)
+    assert setting.value == "live_print_bed"
+    assert paho.publish.call_args.args == (setting.state_topic, '"live_print_bed"')
 
 
 def test_print_frame_rate_command(mqtt_client: MqttClient) -> None:

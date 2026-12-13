@@ -7,7 +7,7 @@ from itertools import starmap
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 from print_preview.protocol import ACTIVE_POLL
 from print_preview.render import Projection
 
@@ -236,7 +236,7 @@ def fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
     """Centre a prepared scene at the selected size.
 
     Args:
-        image: Full-panel RGB image.
+        image: RGB scene or cropped model.
         size: Percentage of the panel to fill.
 
     Returns:
@@ -247,7 +247,7 @@ def fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
 
     canvas = Image.new("RGBA", (64, 64), "black")
     canvas.paste(
-        image.resize((side, side), Image.Resampling.LANCZOS),
+        ImageOps.pad(image, (side, side), method=Image.Resampling.LANCZOS),
         (offset, offset),
     )
 
@@ -302,6 +302,56 @@ def toolpath(
     ]
 
 
+def load_orbit(directory: Path) -> NDArray[np.uint8]:
+    """Read a single turn of the verified job's complete geometry.
+
+    Args:
+        directory: Current print's assets.
+
+    Returns:
+        Grayscale panel frames in rotation order.
+
+    Raises:
+        OSError: The model is missing.
+        ValueError: Its frame data is invalid.
+    """  # ruff: ignore[docstring-extraneous-exception] — NumPy propagates file I/O errors.
+    orbit: NDArray[np.uint8] = np.load(directory / "turn.npy")
+    if orbit.dtype != np.uint8 or orbit.shape[1:] != (64, 64) or not len(orbit):
+        raise ValueError("Invalid finished model")
+
+    return orbit
+
+
+def spinning_frames(
+    directory: Path,
+    colour: tuple[int, int, int],
+    size: int,
+) -> tuple[NDArray[np.uint8], ...]:
+    """Centre the whole model on black with a fixed scale across all angles.
+
+    Args:
+        directory: Current print's assets.
+        colour: Selected filament highlight colour.
+        size: Percentage of the panel to fill.
+
+    Returns:
+        Opaque frames for one full rotation.
+
+    Raises:
+        OSError: The model is missing.
+        ValueError: The model is empty or invalid.
+    """  # ruff: ignore[docstring-extraneous-exception] — NumPy propagates file I/O errors.
+    orbit = load_orbit(directory)
+    bounds = Image.fromarray(orbit.max(axis=0)).getbbox()
+    if bounds is None:
+        raise ValueError("Empty model")
+
+    palette = filament_palette(colour)[:, :3]
+    return tuple(
+        fit(Image.fromarray(palette[shade]).crop(bounds), size) for shade in orbit
+    )
+
+
 def finished_frames(
     directory: Path,
     view: Projection,
@@ -325,10 +375,7 @@ def finished_frames(
         OSError: The finished model is missing.
         ValueError: Its frame data is invalid.
     """  # ruff: ignore[docstring-extraneous-exception] — NumPy propagates file I/O errors.
-    orbit = np.load(directory / "turn.npy")
-    if not len(orbit) or orbit.shape[1:] != (64, 64):
-        raise ValueError("Invalid finished model")
-
+    orbit = load_orbit(directory)
     model = Image.fromarray(lookup[orbit[0]])
     frames = []
     x, y, lift = pose
