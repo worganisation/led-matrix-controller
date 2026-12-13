@@ -75,6 +75,7 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | The Watcher | `"the_watcher"` | Bass opens a floating eye above a candlelit staircase. |
 | Neon Drive | `"neon_drive"` | A sports car bounces and flares its exhaust on a neon highway. |
 | Prism Bloom | `"prism_bloom"` | Rotating petals expand with the bass and shimmer with the treble. |
+| Kaiju Clash | `"kaiju_clash"` | A volcanic ape and a sea dragon trade punches and stomps over the skyline. Sustained bass charges the dragon’s breath, mids open their jaws and treble scatters sparks. |
 
 The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.
 
