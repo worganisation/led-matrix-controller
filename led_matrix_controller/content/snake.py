@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 from utils import MqttClient, const
+from utils.helpers import to_kebab_case
 
 from .automaton import Automaton, Mask, MaskGen, TargetSlice
 from .base import GridView, StateBase
@@ -31,7 +32,7 @@ START = ROWS // 2, COLUMNS // 2
 INITIAL_LENGTH = 3
 MAX_FOOD = 3
 RESTART_TICKS = const.seconds_to_ticks(2)
-TOPIC = f"/{const.HOSTNAME}/snake"
+TOPIC = f"/{to_kebab_case(const.HOSTNAME)}/snake"
 APPLE = "#ff5446"
 GOLD = "#ffc54b"
 MINT = "#66ffbd"
