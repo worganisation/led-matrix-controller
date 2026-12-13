@@ -287,7 +287,7 @@ def test_print_frame_rate_command(mqtt_client: MqttClient) -> None:
     assert setting.value == 24
     assert paho.publish.call_args.args == (setting.state_topic, "24")
 
-    for invalid in (b"0", b"61", b"false", b"4.5"):
+    for invalid in (b"0", b"61", b"false", b"true", b"4.5"):
         message.payload = invalid
         callback(paho, None, message)
         assert setting.value == 24
