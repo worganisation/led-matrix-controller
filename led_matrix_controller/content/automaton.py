@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 from abc import ABC
 from collections.abc import Callable
 from copy import deepcopy
@@ -10,13 +9,13 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 from functools import lru_cache, wraps
 from itertools import islice
-from os import getenv
-from queue import Queue
-from threading import Thread
+from queue import Empty, Full, Queue
+from threading import Event, Thread
 from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
+    Final,
     Self,
 )
 
@@ -24,6 +23,7 @@ import numpy as np
 from models.rule import Rule
 from numpy.typing import NDArray
 from utils import const
+from utils.config import SETTINGS
 from wg_utilities.loggers import get_streaming_logger
 
 from .base import GridView, StateBase
@@ -50,8 +50,8 @@ class Direction(IntEnum):
 
 TargetSliceDecVal = slice | int | tuple[int | slice, int | slice]
 TargetSlice = tuple[slice, slice]
-BooleanMask = NDArray[np.bool_]
-MaskGen = Callable[[GridView], BooleanMask]
+Mask = NDArray[np.bool_]
+MaskGen = Callable[[GridView], Mask]
 RuleFunc = Callable[["Automaton", TargetSlice], MaskGen]
 RuleTuple = tuple[
     TargetSlice,
@@ -60,36 +60,32 @@ RuleTuple = tuple[
     Callable[["Automaton"], bool],
     float,
 ]
-FrameRuleSet = tuple[RuleTuple, ...]
+RuleSchedule = tuple[tuple[int, RuleTuple], ...]
+
+QUEUE_SIZE: Final[int] = SETTINGS.automaton_queue_size
 
 
 @dataclass(kw_only=True, slots=True)
 class Automaton(DynamicContent, ABC):
     """Base class for a grid of cells."""
 
-    QUEUE_SIZE: ClassVar[int] = int(getenv("AUTOMATON_QUEUE_SIZE", "100"))
-
     STATE: ClassVar[type[StateBase]]
-
     _RULES_SOURCE: ClassVar[list[Rule]]
-
     if const.DEBUG_MODE:
         _RULE_FUNCTIONS: ClassVar[list[Callable[..., MaskGen]]]
 
     TRACK_STATES_DURATION: ClassVar[tuple[int, ...]] = ()
 
     frame_index: int = field(init=False, default=-1)
-    frame_rulesets: tuple[FrameRuleSet, ...] = field(
-        init=False,
-        repr=False,
-        compare=False,
-    )
-    rules: list[Rule] = field(init=False, repr=False, compare=False)
+    _rule_schedule: RuleSchedule = field(init=False, repr=False)
+    rules: list[Rule] = field(init=False, repr=False)
 
-    _rules_thread: Thread = field(init=False, repr=False, compare=False)
-    mask_queue: Queue[GridView] = field(init=False, repr=False, compare=False)
+    _rules_thread: Thread = field(init=False, repr=False)
+    mask_queue: Queue[GridView] = field(init=False, repr=False)
+    _rules_stop: Event = field(init=False, default_factory=Event, repr=False)
+    _rules_error: Exception | None = field(init=False, default=None, repr=False)
 
-    durations: GridView = field(init=False, repr=False, compare=False)
+    durations: GridView = field(init=False, repr=False)
 
     class OutOfBoundsError(ValueError):
         """Error for when a slice goes out of bounds."""
@@ -103,9 +99,8 @@ class Automaton(DynamicContent, ABC):
             super().__init__(f"Out of bounds: {current} + {delta} > {limit}")
 
     def __init_subclass__(cls) -> None:
-        """Initialize any subclass' class variables."""
+        """Keep each simulation's registered rules and debug functions separate."""
         cls._RULES_SOURCE = []
-
         if const.DEBUG_MODE:
             cls._RULE_FUNCTIONS = []
 
@@ -116,8 +111,6 @@ class Automaton(DynamicContent, ABC):
         self.colormap = self.STATE.colormap()
         self.rules = deepcopy(self._RULES_SOURCE)
 
-        # Create the automaton; 0 is the default state
-        self.pixels = self.zeros()
         self.durations = self.zeros()
 
         # Create mask generators after all setup is done
@@ -126,31 +119,17 @@ class Automaton(DynamicContent, ABC):
                 freq_setting := self.settings.get(rule.frequency),
                 FrequencySetting,
             ):
-                rule._frequency_setting = freq_setting  # noqa: SLF001
+                rule._frequency_setting = freq_setting  # ruff:ignore[private-member-access]
 
             rule.target_view = self.pixels[rule.target_slice]
             rule.refresh_mask_generator(self)
 
         self.setting_update_callback()
 
-        self.mask_queue = Queue(maxsize=self.QUEUE_SIZE)
+        self.mask_queue = Queue(maxsize=QUEUE_SIZE)
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
-        """Pre-calculate the a sequence of mask generators for each frame.
-
-        The total number of frames (and thus rulesets) is the least common multiple of the frequencies of the
-        rules. If the lowest frequency is >1, then some (e.g. every other) frames will have no rules applied.
-        """
-        rule_freqs = {
-            r.frequency for r in self.rules if isinstance(r.frequency, int | float)
-        } | {
-            setting.value
-            for setting in self.settings.values()
-            if isinstance(setting, FrequencySetting)
-        }
-
-        ruleset_count = math.lcm(*rule_freqs)
-
+        """Publish a bounded snapshot of rule frequencies and generators."""
         if update_setting:
             for rule in self.rules:
                 if update_setting in rule.consumed_parameters:
@@ -158,24 +137,9 @@ class Automaton(DynamicContent, ABC):
 
         Rule.clear_cached_rule_tuples()
 
-        self.frame_rulesets = tuple(
-            tuple(rule.rule_tuple(self) for rule in self.rules if rule.active_on_frame(i))
-            for i in range(ruleset_count)
+        self._rule_schedule = tuple(
+            (rule.current_frequency, rule.rule_tuple(self)) for rule in self.rules
         )
-
-        LOGGER.info(
-            "[%s] Mask Generator loop re-generated. New length: %i; largest ruleset: %i; empty rulesets: %i",
-            self.id,
-            len(self.frame_rulesets),
-            max(len(loop) for loop in self.frame_rulesets),
-            sum(not loop for loop in self.frame_rulesets),
-        )
-
-        if len(self.frame_rulesets) >= self.QUEUE_SIZE:
-            LOGGER.warning(
-                "[%s] Rulesets are longer than the queue size. This may cause the queue to fill up and block the rules thread.",  # noqa: E501
-                self.id,
-            )
 
     @classmethod
     def rule(
@@ -191,8 +155,7 @@ class Automaton(DynamicContent, ABC):
 
         Args:
             to_state (StateBase): The state to change to.
-            target_slice (TargetSliceDecVal | None, optional): The slice to target for the new state. Defaults to \
-                entire automaton.
+            target_slice (TargetSliceDecVal | None, optional): The slice to target. Defaults to entire automaton.
             frequency (int, optional): The frequency of the rule (in frames). Defaults to 1 (i.e. every frame). If
                 a string is provided, it references the name of a `FrequencySetting`.
             predicate (Callable[[], bool], optional): Optional predicate to determine if the rule should be
@@ -253,119 +216,131 @@ class Automaton(DynamicContent, ABC):
         """Run the simulation for a given number of frames."""
         yield from islice(self, limit)
 
-    def fresh_mask(self) -> BooleanMask:
+    def fresh_mask(self) -> Mask:
         """Return a fresh mask."""
         return self.zeros(dtype=np.bool_)
 
     def refresh_content(self) -> Generator[None, None, None]:
         """Generate the frames of the automaton."""
-        self.pixels[:, :] = self.mask_queue.get()
+        while self.active:
+            if self._rules_error is not None:
+                raise RuntimeError(
+                    "Automaton simulation worker failed",
+                ) from self._rules_error
 
-        self.frame_index += 1
+            try:
+                frame = self.mask_queue.get(timeout=0.1)
+            except Empty:
+                if not self.active:
+                    return
 
-        yield
+                if not self._rules_thread.is_alive():
+                    raise RuntimeError(
+                        "Automaton simulation worker stopped unexpectedly",
+                    ) from self._rules_error
+
+                continue
+
+            self.pixels[:, :] = frame
+            self.frame_index += 1
+            yield
+            return
 
     def _rules_worker(self) -> None:
-        if not hasattr(self, "durations"):
-            self.durations = self.zeros()
+        """Produce frames until stopped, retaining failures for the rendering thread."""
+        try:
+            self._produce_frames()
+        except Exception as error:  # ruff: ignore[blind-except] — Transfer worker failures to the rendering thread.
+            self._rules_error = error
 
-        pixels = self.pixels.copy()
-        prev_pixels = self.pixels.copy()
+    def _apply_rules(self, pixels: GridView, frame: int) -> None:
+        """Compute all active masks against the same grid before applying transitions.
 
-        while self.active:
-            for ruleset in self.frame_rulesets:
-                # Generate masks
-                masks = tuple(
-                    (target_slice, mask_gen(pixels), state, rand_mult)
-                    for target_slice, mask_gen, state, predicate, rand_mult in ruleset
-                    if predicate(self)
+        Args:
+            pixels: Simulation grid to update in place.
+            frame: Tick used to select rules by frequency.
+        """
+        masks = tuple(
+            (target_slice, mask_gen(pixels), state, rand_mult)
+            for frequency, (
+                target_slice,
+                mask_gen,
+                state,
+                predicate,
+                rand_mult,
+            ) in self._rule_schedule
+            if frequency and frame % frequency == 0 and predicate(self)
+        )
+
+        for target_slice, mask, new_state, rand_mult in masks:
+            if rand_mult < 1:
+                mask &= const.RNG.random(mask.shape) < rand_mult  # ruff:ignore[redefined-loop-name]
+
+            if isinstance(new_state, int):
+                pixels[target_slice][mask] = new_state
+            else:
+                pixels[target_slice][mask] = const.RNG.choice(
+                    new_state,
+                    size=mask.sum(),
                 )
 
-                # Apply masks
-                for target_slice, mask, new_state, rand_mult in masks:
-                    if rand_mult < 1:
-                        mask &= const.RNG.random(mask.shape) < rand_mult  # noqa: PLW2901
+    def _produce_frames(self) -> None:
+        """Feed simulated frames to the display until the worker is stopped."""
+        pixels = self.pixels.copy()
+        prev_pixels = pixels.copy()
+        frame = self.frame_index + 1
 
-                    if isinstance(new_state, int):
-                        pixels[target_slice][mask] = new_state
-                    else:
-                        # A tuple of ints; distribute them randomly
-                        pixels[target_slice][mask] = const.RNG.choice(
-                            new_state,
-                            size=mask.sum(),
-                        )
+        while self.active and not self._rules_stop.is_set():
+            self._apply_rules(pixels, frame)
 
-                if self.TRACK_STATES_DURATION:
-                    # Calculate state durations
-                    tracked_states_mask = np.isin(pixels, self.TRACK_STATES_DURATION)
-                    same_state_mask = (pixels == prev_pixels) & tracked_states_mask
-                    new_tracked_state_mask = (pixels != prev_pixels) & tracked_states_mask
+            if self.TRACK_STATES_DURATION:
+                tracked_states_mask = np.isin(pixels, self.TRACK_STATES_DURATION)
+                same_state_mask = (pixels == prev_pixels) & tracked_states_mask
+                new_tracked_state_mask = (pixels != prev_pixels) & tracked_states_mask
 
-                    self.durations[same_state_mask] += 1
-                    self.durations[new_tracked_state_mask] = 1
-                    self.durations[~tracked_states_mask] = 0
+                self.durations[same_state_mask] += 1
+                self.durations[new_tracked_state_mask] = 1
+                self.durations[~tracked_states_mask] = 0
 
-                # Add new frame to queue
-                self.mask_queue.put(prev_pixels := pixels.copy())
+            prev_pixels = pixels.copy()
+            while self.active and not self._rules_stop.is_set():
+                try:
+                    self.mask_queue.put(prev_pixels, timeout=0.1)
+                except Full:
+                    continue
 
-        LOGGER.debug("Rules worker stopped")
+                break
+
+            frame += 1
 
     def _start_rules_thread(self) -> None:
-        """Start the rules thread. If it has already been started, do nothing."""
-        start_new = False
+        """Start a simulation worker, joining any previous run first."""
+        self._stop_rules_thread()
+        self.active = True
+        self._rules_stop.clear()
+        self._rules_error = None
+        self._rules_thread = Thread(target=self._rules_worker)
+        self._rules_thread.start()
 
-        if not hasattr(self, "_rules_thread"):
-            start_new = True
-        elif self._rules_thread.is_alive():
-            LOGGER.debug("Rules thread already running")
-        else:
-            try:
-                self._rules_thread.start()
-                LOGGER.info("Started existing rules thread")
-            except RuntimeError as err:
-                if str(err) != "threads can only be started once":
-                    raise
-
-                start_new = True
-
-        if start_new:
-            self._rules_thread = Thread(target=self._rules_worker)
-            self._rules_thread.start()
-
-            LOGGER.info("Started new rules thread")
-
-    def _stop_rules_thread(self) -> Generator[None, None, None]:
+    def _stop_rules_thread(self) -> None:
+        """Stop the worker without waiting for a consumer to drain its queue."""
         self.active = False
+        self._rules_stop.set()
 
-        # Clear the backlog of pending `put` calls - clearing the queue is not sufficient
-        while not self.mask_queue.empty():
-            self.pixels[:, :] = self.mask_queue.get()
-            yield
+        if hasattr(self, "_rules_thread"):
+            self._rules_thread.join(timeout=1)
+            if self._rules_thread.is_alive():
+                raise RuntimeError("Automaton simulation worker did not stop")
 
-        if not self.mask_queue.empty():
-            raise RuntimeError(
-                f"Mask queue for {self.id!r} is not empty: {self.mask_queue.qsize()=!r}",
-            )
-
-        self._rules_thread.join(timeout=1)
-
-        while not self.mask_queue.empty():
-            self.pixels[:, :] = self.mask_queue.get()
-            yield
-
-        if not self.mask_queue.empty():
-            raise RuntimeError(
-                f"Mask queue for {self.id!r} is not empty: {self.mask_queue.qsize()=!r}",
-            )
-
-        if self._rules_thread.is_alive() and not self.mask_queue.empty():
-            raise RuntimeError(f"Rules thread for {self.id!r} did not stop in time")
-
-        LOGGER.debug("Rules thread stopped")
+        while True:
+            try:
+                self.mask_queue.get_nowait()
+            except Empty:
+                break
 
     @property
     def str_repr(self) -> str:
-        """Return a string representation of the automaton."""
+        """String representation of the automaton."""
         return "\n".join(" ".join(state.char for state in row) for row in self.pixels)
 
     def translate_slice(
@@ -399,12 +374,12 @@ class Automaton(DynamicContent, ABC):
 
     @property
     def shape(self) -> tuple[int, int]:
-        """Return the shape of the automaton."""
+        """Shape of the automaton."""
         return self.pixels.shape  # type: ignore[return-value]
 
     @property
     def current_content(self) -> Self:
-        """Return this automaton.
+        """This automaton.
 
         Bit of a workaround to get Settings to play nice between Matrix and Automaton instances.
         """
@@ -416,8 +391,11 @@ class Automaton(DynamicContent, ABC):
 
         self._start_rules_thread()
 
-        while self.active:
-            yield from self.refresh_content()
+        try:
+            while self.active:
+                yield from self.refresh_content()
+        finally:
+            self._stop_rules_thread()
 
     def __hash__(self) -> int:
         """Return the hash of the automaton."""

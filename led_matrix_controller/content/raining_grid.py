@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import unique
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal, cast
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import numpy as np
 from content.automaton import (
     Automaton,
-    BooleanMask,
     Direction,
+    Mask,
     MaskGen,
     TargetSlice,
 )
@@ -69,9 +69,6 @@ class RainingGrid(Automaton):
         State.DEAD_PLANT.state,
     )
 
-    IS_OPAQUE: ClassVar[bool] = True
-    # i.e. has a full background to overwrite previous content
-
     STATE: ClassVar[type[StateBase]] = State
 
     def stop_when_no_rain(self) -> None:
@@ -88,6 +85,7 @@ class RainingGrid(Automaton):
             fp_precision=4,
             # Anything above 0.1 is too much rain!
             payload_modifier=lambda x, _: x / 1000,
+            state_modifier=lambda x: x * 1000,
             icon="mdi:cloud-percent-outline",
             unit_of_measurement="%",
             value_callbacks={0: stop_when_no_rain},
@@ -136,6 +134,7 @@ class RainingGrid(Automaton):
             icon="mdi:flower",
             unit_of_measurement="%",
             payload_modifier=lambda x, _: x / 100,
+            state_modifier=lambda x: x * 100,
         ),
     ] = 0.01
 
@@ -155,8 +154,9 @@ class RainingGrid(Automaton):
             minimum=1,
             maximum=const.seconds_to_ticks(300),  # 5 minutes
             icon="mdi:flower",
-            unit_of_measurement="ticks",
+            unit_of_measurement="s",
             payload_modifier=const.seconds_to_ticks,
+            state_modifier=const.ticks_to_seconds,
         ),
     ] = const.seconds_to_ticks(10)
 
@@ -168,54 +168,31 @@ class RainingGrid(Automaton):
             icon="mdi:flower",
             unit_of_measurement="%",
             payload_modifier=lambda x, _: x / 100,
+            state_modifier=lambda x: x * 100,
             invoke_settings_callback=True,
         ),
     ] = 0.005
 
+    _clearing: bool = field(init=False, default=False, repr=False)
+
+    @property
+    def effective_rain_chance(self) -> float:
+        """Suppress new rain during clearing without overwriting configured settings."""
+        return 0 if self._clearing else self.rain_chance
+
     def teardown(self) -> Generator[None, None, None]:
-        """Transition the rain chance to 0 then run the simulation until the grid is clear."""
-        rain_chance_setting = cast(
-            "TransitionableParameterSetting[float]",
-            self.settings["rain_chance"],
-        )
+        """Clear the simulation until empty or interrupted by another content request."""
+        self._clearing = True
+        frames = iter(self)
 
-        total_change = original_rain_chance = rain_chance_setting.value
-        original_transition_rate = rain_chance_setting.transition_rate
-
-        ticks = 0.5 * const.TICKS_PER_SECOND
-
-        rain_chance_setting.transition_rate = max(
-            round(
-                total_change / ticks,
-                rain_chance_setting.fp_precision,
-            ),
-            0,
-        )
-
-        LOGGER.debug(
-            "Modified `rain_chance` transition rate from %f to %f",
-            original_transition_rate,
-            rain_chance_setting.transition_rate,
-        )
-
-        rain_chance_setting.value = 0
-
-        for _ in self:
-            yield
-
-            if np.all(self.pixels == 0):
-                break
-
-        rain_chance_setting.value = original_rain_chance
-        rain_chance_setting.transition_rate = original_transition_rate
-
-        LOGGER.debug(
-            "Reset `rain_chance` to %f and transition rate to %f",
-            original_rain_chance,
-            original_transition_rate,
-        )
-
-        yield from self._stop_rules_thread()
+        try:
+            for _ in frames:
+                yield
+                if np.all(self.pixels == 0):
+                    break
+        finally:
+            frames.close()
+            self._clearing = False
 
     def __hash__(self) -> int:
         """Return the hash of the object."""
@@ -227,9 +204,9 @@ def generate_raindrops(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     """Generate raindrops at the top of the grid."""
     shape = ca.pixels[target_slice].shape
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.NULL.state) & (  # type: ignore[no-any-return]
-            const.RNG.random(shape) < ca.rain_chance
+            const.RNG.random(shape) < ca.effective_rain_chance
         )
 
     return mask_gen
@@ -244,7 +221,7 @@ def move_rain_down(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     """Move raindrops down one cell."""
     above_slice = ca.translate_slice(target_slice, vrt=Direction.UP)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[above_slice] == State.RAINDROP.state) & (  # type: ignore[no-any-return]
             pixels[target_slice] == State.NULL.state
         )
@@ -260,7 +237,7 @@ def top_of_rain_down(_: RainingGrid, __: TargetSlice) -> MaskGen:
     middle_slice = slice(1, -1), slice(None)
     below_slice = slice(2, None), slice(None)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return np.vstack(
             (
                 (pixels[0] == raindrop) & (pixels[1] == raindrop),
@@ -289,7 +266,7 @@ def _splash(
     )
     below_slice = ca.translate_slice(target_slice, vrt=Direction.DOWN)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (  # type: ignore[no-any-return]
             (pixels[source_slice] == State.RAINDROP.state)
             & (pixels[target_slice] == State.NULL.state)
@@ -333,7 +310,7 @@ def _splash_high(
         hrz=source_slice_direction,
     )
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[below_slice] == state) & (pixels[target_slice] == 0)  # type: ignore[no-any-return]
 
     return mask_gen
@@ -382,7 +359,7 @@ def remove_splashes(_: RainingGrid, target_slice: TargetSlice) -> MaskGen:
         State.SPLASHDROP.state,
     )
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return np.isin(pixels[target_slice], any_splash)
 
     return mask_gen
@@ -393,7 +370,7 @@ def create_splashdrop(_: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     """Convert a splash to a splashdrop."""
     active_splashes = State.SPLASH_LEFT.state, State.SPLASH_RIGHT.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return np.isin(
             pixels[target_slice],
             active_splashes,
@@ -411,7 +388,7 @@ def move_splashdrop_down(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     """Move the splashdrop down."""
     above_slice = ca.translate_slice(target_slice, vrt=Direction.UP)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[above_slice] == State.SPLASHDROP.state) & (  # type: ignore[no-any-return]
             pixels[target_slice] == State.NULL.state
         )
@@ -438,7 +415,7 @@ def start_plant(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
         State.GROWABLE_PLANT.state,
     )
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         target_pixels = pixels[target_slice]
 
         mask = np.logical_and.reduce((
@@ -452,7 +429,7 @@ def start_plant(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
         if len(valid_indices := np.where(mask[0])[0]) == 0:
             return np.zeros_like(mask)
 
-        plant_indices = np.where(np.isin(target_pixels, plant_states))[0]
+        plant_indices = np.where(np.isin(target_pixels[0], plant_states))[0]
 
         if len(plant_indices) > 0:
             # Filter out valid indices that are within N cells of an existing plant
@@ -501,7 +478,7 @@ def remove_rain_on_plant(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 
     below_slice = ca.translate_slice(target_slice, vrt=Direction.DOWN)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.RAINDROP.state) & np.isin(  # type: ignore[no-any-return]
             pixels[below_slice],
             plant_states,
@@ -523,7 +500,7 @@ def plant_growth(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     growable_state = State.GROWABLE_PLANT.state
     raindrop_state = State.RAINDROP.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         source_pixels = pixels[target_slice]
 
         eligible_mask = (source_pixels == growable_state) & (
@@ -538,7 +515,7 @@ def plant_growth(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 
         left_mask = ((random_directions == 0) & eligible_mask)[:, 1:]
         right_mask = ((random_directions == 1) & eligible_mask)[:, :-1]
-        up_mask = ((random_directions == 2) & eligible_mask)[1:, :]  # noqa: PLR2004
+        up_mask = ((random_directions == 2) & eligible_mask)[1:, :]  # ruff:ignore[magic-value-comparison]
 
         change_mask = np.zeros_like(source_pixels, dtype=bool)
 
@@ -562,7 +539,7 @@ def halt_plant_growth(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 
     mature_plant = State.MATURE_PLANT.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (  # type: ignore[no-any-return]
             (pixels[target_slice] == State.NULL.state)
             | (pixels[target_slice] == State.NEW_PLANT.state)
@@ -584,7 +561,7 @@ def plant_aging(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 
     new_plant_state = State.NEW_PLANT.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (  # type: ignore[no-any-return]
             pixels[target_slice] == State.GROWABLE_PLANT.state
         ) & np.logical_or.reduce((
@@ -604,7 +581,7 @@ def plant_aging(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 def plant_aging_2(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     above_slice = ca.translate_slice(target_slice, vrt=Direction.UP)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.NEW_PLANT.state) & (  # type: ignore[no-any-return]
             pixels[above_slice] == State.RAINDROP.state
         )
@@ -643,7 +620,7 @@ def leaf_growth_1(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 
     null_state = State.NULL.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (  # type: ignore[no-any-return]
             np.logical_and.reduce((
                 pixels[target_slice] == null_state,
@@ -681,7 +658,7 @@ def leaf_growth_2(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     right_slice = ca.translate_slice(target_slice, hrz=Direction.RIGHT)
     right_2_slice = ca.translate_slice(target_slice, hrz=Direction.RIGHT * 2)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.NULL.state) & (  # type: ignore[no-any-return]
             (
                 (pixels[left_slice] == State.LEAF_STEM_1.state)
@@ -708,7 +685,7 @@ def leaf_growth_3(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 
     leaf_stem_2 = State.LEAF_STEM_2.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         source_pixels = pixels[target_slice]
 
         return (  # type: ignore[no-any-return]
@@ -745,7 +722,7 @@ def leaf_growth_a(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     leaf_stem_2 = State.LEAF_STEM_2.state
     leaf_stem_3a = State.LEAF_STEM_3A.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         source_pixels = pixels[target_slice]
 
         above_is_not_leaf_stem_2 = pixels[above_slice] != leaf_stem_2
@@ -805,7 +782,7 @@ def leaf_growth_b(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     leaf_stem_2 = State.LEAF_STEM_2.state
     leaf_stem_3b = State.LEAF_STEM_3B.state
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         source_pixels = pixels[target_slice]
 
         above_is_not_leaf_stem_2 = pixels[above_slice] != leaf_stem_2
@@ -842,7 +819,7 @@ def leaf_growth_b(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 @RainingGrid.rule(
     State.DYING_PLANT,
     frequency=const.TICKS_PER_SECOND,
-    predicate=lambda ca: ca.rain_chance < 0.002,  # noqa: PLR2004
+    predicate=lambda ca: ca.effective_rain_chance < 0.002,  # ruff:ignore[magic-value-comparison]
     random_multiplier=0.25,
 )
 def kill_stagnant_plant(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
@@ -853,7 +830,7 @@ def kill_stagnant_plant(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     """
     durations = ca.durations[target_slice]
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         target_pixels = pixels[target_slice]
         return (  # type: ignore[no-any-return]
             (target_pixels == State.NEW_PLANT.state)
@@ -873,7 +850,7 @@ def kill_really_stagnant_plant(ca: RainingGrid, target_slice: TargetSlice) -> Ma
     durations = ca.durations[target_slice]
     five_minutes = const.seconds_to_ticks(300)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         target_pixels = pixels[target_slice]
         return (  # type: ignore[no-any-return]
             (target_pixels == State.NEW_PLANT.state)
@@ -891,7 +868,7 @@ def kill_really_stagnant_plant(ca: RainingGrid, target_slice: TargetSlice) -> Ma
 def kill_stagnant_plant_2(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     durations = ca.durations[target_slice]
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.DYING_PLANT.state) & (  # type: ignore[no-any-return]
             durations >= ca.plant_decay_propagation_speed
         )
@@ -903,7 +880,7 @@ def kill_stagnant_plant_2(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen
 def kill_stagnant_plant_3(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     durations = ca.durations[target_slice]
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.DEAD_PLANT.state) & (  # type: ignore[no-any-return]
             durations >= ca.plant_decay_propagation_speed
         )
@@ -936,7 +913,7 @@ def propagate_plant_decay(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen
         State.LEAF_4.state,
     )
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return np.isin(pixels[target_slice], propagate_to) & np.logical_or.reduce((  # type: ignore[no-any-return]
             pixels[above_slice] == dead_state,
             pixels[left_slice] == dead_state,
@@ -959,7 +936,7 @@ def trim_plant_bases(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     """
     above_slice = ca.translate_slice(target_slice, vrt=Direction.UP)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         bottom_row = pixels[target_slice]
         above_row = pixels[above_slice]
 
@@ -984,7 +961,7 @@ def trim_plant_bases(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
 def trim_plant_tops(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     below_slice = ca.translate_slice(target_slice, vrt=Direction.DOWN)
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return (pixels[target_slice] == State.MATURE_PLANT.state) & (  # type: ignore[no-any-return]
             pixels[below_slice] == State.NULL.state
         )
@@ -996,11 +973,11 @@ def trim_plant_tops(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     State.DYING_PLANT,
     target_slice=(slice(None, 1)),
     frequency=const.seconds_to_ticks(60),
-    predicate=lambda ca: ca.rain_chance <= 0.0005,  # noqa: PLR2004  (0.5% rain intensity)
+    predicate=lambda ca: ca.effective_rain_chance <= 0.0005,  # ruff:ignore[magic-value-comparison]  (0.5% rain intensity)
     random_multiplier=0.2,
 )
 def kill_off_full_height_plants(_: RainingGrid, target_slice: TargetSlice) -> MaskGen:
-    def mask_gen(pixels: GridView) -> BooleanMask:
+    def mask_gen(pixels: GridView) -> Mask:
         return pixels[target_slice] == State.MATURE_PLANT.state  # type: ignore[no-any-return]
 
     return mask_gen

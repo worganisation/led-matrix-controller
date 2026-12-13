@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, get_type_hints
+from json import dumps
+from typing import TYPE_CHECKING, Any, Self, get_type_hints
 
 import numpy as np
 from wg_utilities.loggers import get_streaming_logger
@@ -27,6 +28,8 @@ class DynamicContent(ContentBase[GridView], ABC):
     canvas_count: None = field(init=False, default=None)
     """None == Infinity. Right?"""
 
+    settings: dict[str, Setting[Any]] = field(default_factory=dict)
+
     def __post_init__(self) -> None:
         """Compile settings from type hints."""
         super(DynamicContent, self).__post_init__()
@@ -38,7 +41,7 @@ class DynamicContent(ContentBase[GridView], ABC):
                 include_extras=True,
             )
         except TypeError:
-            LOGGER.error("Failed to get type hints for %s", self.__class__.__name__)  # noqa: TRY400
+            LOGGER.error("Failed to get type hints for %s", self.__class__.__name__)  # ruff:ignore[error-instead-of-exception]
             raise
 
         for field_name, field_type in type_hints.items():
@@ -91,9 +94,54 @@ class DynamicContent(ContentBase[GridView], ABC):
     def refresh_content(self) -> Generator[None, None, None]:
         """Refresh the content."""
 
+    def update_setting(
+        self,
+        slug: str,
+        value: Any,
+        *,
+        invoke_callback: bool = False,
+    ) -> Self:
+        """Update a setting."""
+        setting = self.settings[slug]
+
+        setting.value = value
+
+        payload = dumps(
+            setting.state_value if setting.state_topic else setting.value,
+            default=lambda x: (
+                x.id if isinstance(x, ContentBase) else self._json_encode(x)
+            ),
+        )
+
+        LOGGER.debug("Sending payload %r to topic %r", payload, setting.mqtt_topic)
+
+        setting.mqtt_client.publish(
+            setting.mqtt_topic,
+            payload,
+            retain=True,
+        )
+
+        setting.publish_state()
+
+        if invoke_callback and not setting.invoke_settings_callback:
+            self.setting_update_callback(update_setting=slug)
+
+        return self
+
     def __iter__(self) -> Generator[None, None, None]:
         """Iterate over the frames."""
         self.active = True
 
         while self.active:
-            yield from self.refresh_content()
+            frames = self.refresh_content()
+            try:
+                while self.active:
+                    try:
+                        frame = next(frames)
+                    except StopIteration:
+                        break
+
+                    if self.active:
+                        yield frame
+            finally:
+                frames.close()

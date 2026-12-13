@@ -64,6 +64,10 @@ class MqttClient(metaclass=Singleton):
         self._client.on_subscribe = self._on_subscribe
 
         self._retain = retain
+        self._topics: dict[str, int] = {}
+        self._connect_callbacks: list[Callable[[], None]] = []
+
+        self._connection_failures = 0
 
         if connect and not self._client.is_connected():
             LOGGER.debug(
@@ -73,8 +77,6 @@ class MqttClient(metaclass=Singleton):
             )
             self._client.connect(const.MQTT_HOST)
 
-        self._connection_failures = 0
-
     def _on_connect(
         self,
         client: mqtt.Client,
@@ -83,9 +85,28 @@ class MqttClient(metaclass=Singleton):
         rc: ReasonCode,
         properties: Properties | None,
     ) -> None:
-        _ = client, userdata, flags, properties
+        _ = userdata, flags, properties
         LOGGER.info("Connected with result code: %s", rc)
         self._connection_failures = 0
+
+        # A broker restart clears its in-memory subscription state. Keep track of
+        # callbacks registered by this process and restore their subscriptions on
+        # every successful connection.
+        if rc.is_failure:
+            return
+
+        for topic, qos in tuple(self._topics.items()):
+            client.subscribe(topic, qos)
+
+        if self._topics:
+            LOGGER.info("Restored %d MQTT subscriptions", len(self._topics))
+
+        for callback in tuple(self._connect_callbacks):
+            callback()
+
+    def add_connect_callback(self, callback: Callable[[], None]) -> None:
+        """Run a callback after subscriptions are restored on each successful connection."""
+        self._connect_callbacks.append(callback)
 
     def _on_connect_fail(
         self,
@@ -101,7 +122,7 @@ class MqttClient(metaclass=Singleton):
             LOGGER.error(msg)
             sys.exit(msg)
 
-    def _on_disconnect(  # noqa: PLR6301
+    def _on_disconnect(  # ruff:ignore[no-self-use]
         self,
         client: mqtt.Client,
         userdata: Any,
@@ -112,7 +133,7 @@ class MqttClient(metaclass=Singleton):
         _ = client, userdata, flags, properties
         LOGGER.info("Disconnected with reason code: %s", rc)
 
-    def _on_message(  # noqa: PLR6301
+    def _on_message(  # ruff:ignore[no-self-use]
         self,
         client: mqtt.Client,
         userdata: Any,
@@ -121,7 +142,7 @@ class MqttClient(metaclass=Singleton):
         _ = client, userdata
         LOGGER.info("Received message: %s", message.payload)
 
-    def _on_subscribe(  # noqa: PLR6301
+    def _on_subscribe(  # ruff:ignore[no-self-use]
         self,
         client: mqtt.Client,
         userdata: Any,
@@ -136,8 +157,16 @@ class MqttClient(metaclass=Singleton):
         self,
         topic: str,
         callback: Callable[[T], None],
+        *,
+        qos: int = 0,
     ) -> None:
-        """Subscribe to the topic and add a callback for the payload."""
+        """Subscribe a callback to JSON messages.
+
+        Args:
+            topic: MQTT filter to subscribe.
+            callback: Consumer of decoded JSON.
+            qos: Requested subscription quality of service.
+        """
 
         def _cb(_: mqtt.Client, __: Any, msg: mqtt.MQTTMessage) -> None:
             LOGGER.debug(
@@ -159,9 +188,42 @@ class MqttClient(metaclass=Singleton):
 
             callback(payload)
 
-        self._client.subscribe(topic)
-        self._client.message_callback_add(topic, _cb)
+        self._register_topic_callback(topic, _cb, qos)
 
+    def add_text_topic_callback(
+        self,
+        topic: str,
+        callback: Callable[[str | None], None],
+    ) -> None:
+        """Subscribe to plain-text state, mapping a cleared retained value to None."""
+
+        def _cb(_: mqtt.Client, __: object, msg: mqtt.MQTTMessage) -> None:
+            try:
+                payload = msg.payload.decode("utf-8")
+            except UnicodeDecodeError:
+                LOGGER.exception("Failed to decode text payload on %s", topic)
+                return
+
+            callback(payload or None)
+
+        self._register_topic_callback(topic, _cb)
+
+    def _register_topic_callback(
+        self,
+        topic: str,
+        callback: Callable[[mqtt.Client, object, mqtt.MQTTMessage], None],
+        qos: int = 0,
+    ) -> None:
+        """Subscribe at the same delivery level on initial connect and reconnect.
+
+        Args:
+            topic: Broker topic filter.
+            callback: Paho callback for matching publications.
+            qos: Requested subscription quality of service.
+        """
+        self._topics[topic] = qos
+        self._client.message_callback_add(topic, callback)
+        self._client.subscribe(topic, qos)
         LOGGER.info("Added callback `%s` for topic: %s", callback.__qualname__, topic)
 
     def loop_forever(self) -> None:
@@ -200,12 +262,14 @@ class MqttClient(metaclass=Singleton):
             topic,
             payload,
             qos=qos,
-            retain=retain or self._retain,
+            retain=self._retain if retain is None else retain,
             properties=properties,
         )
         LOGGER.debug(
             "Published message to topic %s%s: %r",
             topic,
-            " with retain flag set" if retain or self._retain else "",
+            " with retain flag set"
+            if (self._retain if retain is None else retain)
+            else "",
             payload,
         )

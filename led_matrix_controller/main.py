@@ -17,8 +17,15 @@ from content import (
     Snake,
     Sorter,
 )
+from content.current_print import CurrentPrint
+from content.dynamic_content import DynamicContent
+from content.print_progress import PrintProgress
 from models import Matrix
+from PIL import Image
 from utils import MqttClient
+from utils.config import SETTINGS
+from utils.mqtt_discovery import register_discovery
+from utils.tracing import display_tracer
 from wg_utilities.loggers import get_streaming_logger
 
 LOGGER = get_streaming_logger(__name__)
@@ -28,11 +35,18 @@ if TYPE_CHECKING:
 
 
 def get_library() -> tuple[ContentBase[Any], ...]:
-    """Get the library of content."""
+    """Construct the display content library.
+
+    Returns:
+        The content objects managed by the matrix scheduler.
+    """
     return (
         Clock(),
+        CurrentPrint(),
+        PrintProgress(),
         Combination(),
-        GifViewer(path=Path("door/animated.gif")),
+        GifViewer(path=Path("door/animated.gif"), frame_multiplier=2),
+        GifViewer(path=Path("alert/bell.gif"), frame_multiplier=10),
         ImageViewer(path=Path("door/closed.bmp"), display_seconds=5),
         NowPlaying(),
         RainingGrid(),
@@ -43,27 +57,55 @@ def get_library() -> tuple[ContentBase[Any], ...]:
 
 
 def main() -> None:
-    """Run the rain simulation."""
-    # Needs to be before the content library, idk why :(
+    """Run the MQTT-controlled display and its configured trace exporter."""
     mqtt_client = MqttClient(connect=True)
 
+    # Register image decoders while the process can still traverse the virtualenv.
+    Image.preinit()
     library = get_library()
 
     works_with: dict[type[ContentBase[Any]], set[type[ContentBase[Any]]]] = {
-        Clock: {RainingGrid, Sorter, NowPlaying, AudioVisualiser, Snake},
+        Clock: {
+            RainingGrid,
+            Sorter,
+            NowPlaying,
+            AudioVisualiser,
+            CurrentPrint,
+            PrintProgress,
+        },
+        CurrentPrint: {Clock, PrintProgress, RainingGrid},
+        PrintProgress: {Clock, CurrentPrint, RainingGrid},
         GifViewer: set(),
         ImageViewer: set(),
         NowPlaying: {Clock},
-        RainingGrid: {Clock},
+        RainingGrid: {Clock, CurrentPrint, PrintProgress},
         Sorter: {Clock},
         AudioVisualiser: {Clock},
-        Snake: {Clock},
+        Snake: set(),
     }
 
-    Matrix(
+    matrix = Matrix(
         mqtt_client=mqtt_client,
         content_works_with=works_with,
-    ).register_content(*library)
+        tracer=display_tracer(
+            str(url) if (url := SETTINGS.otel_exporter_otlp_traces_endpoint) else None,
+        ),
+    )
+    matrix.register_content(*library)
+    snake = next(item for item in library if isinstance(item, Snake))
+    snake.attach(mqtt_client)
+    preview = next(item for item in library if isinstance(item, CurrentPrint))
+    progress = next(item for item in library if isinstance(item, PrintProgress))
+    preview.attach(
+        mqtt_client,
+        lambda priority: matrix.request_content({"id": preview.id, "priority": priority}),
+        progress.update_progress,
+    )
+
+    register_discovery(
+        mqtt_client,
+        (content for content in library if isinstance(content, DynamicContent)),
+    )
 
     mqtt_client.loop_forever()
 

@@ -13,48 +13,64 @@ on:
       - main
   workflow_dispatch:
 
-env:
-  CACHE_FILE: poetry.lock
+concurrency:
+  group: codspeed-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   benchmarks:
     name: Run Benchmarks
-    runs-on: ubuntu-latest
-    if: >-
-      !github.event.pull_request.draft
+    permissions:
+      contents: read
+      id-token: write
+    runs-on:
+      - self-hosted
+      - linux
+      - x64
+      - cc
+      - iac
+      - opentofu
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    timeout-minutes: 20
+    container:
+      image: python:3.15-slim-bookworm
+      # CodSpeed uses setarch to disable ASLR for its Valgrind simulation.
+      options: --security-opt seccomp=unconfined
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      UV_PROJECT_ENVIRONMENT: /tmp/mtrxpi-venv
+      PYTEST_ADDOPTS: -o cache_dir=/tmp/mtrxpi-pytest-cache
     steps:
-      - name: Clone Repo
-        uses: actions/checkout@v4
+      - name: Restore workspace ownership
+        run: chown -R "$(stat -c '%u:%g' "$(dirname "${GITHUB_WORKSPACE}")")" "${GITHUB_WORKSPACE}"
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
+      - name: Install native build dependencies
+        run: |
+          apt-get update
+          apt-get install --yes --no-install-recommends build-essential git portaudio19-dev curl ca-certificates
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          python-version: '3.11'
+          enable-cache: false
+          cache-local-path: /tmp/mtrxpi-uv-cache
 
-      - name: Load cached .local
-        uses: actions/cache@v4
-        with:
-          path: ~/.local
-          key: dotlocal
+      - name: Install Python dependencies
+        run: uv sync --locked --all-groups
 
-      - name: Install Poetry
-        uses: snok/install-poetry@v1
-        with:
-          virtualenvs-create: true
-          virtualenvs-in-project: true
-
-      - name: Load Cached Venv
-        id: cached-poetry-dependencies
-        uses: actions/cache@v4
-        with:
-          path: .venv
-          key: venv-${{ hashFiles(env.CACHE_FILE) }}
-
-      - name: Install Dependencies
-        run: poetry install --sync
+      - name: Trust checkout for benchmark metadata
+        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
 
       - name: Run Benchmarks
-        uses: CodSpeedHQ/action@v3
+        uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
         with:
-          token: ${{ secrets.CODSPEED_TOKEN }}
-          run: poetry run pytest --codspeed -v
+          mode: simulation
+          cache-instruments: false
+          run: uv run --no-sync pytest tests/benchmark --codspeed -n 0 --no-cov
+
+      - name: Restore workspace ownership
+        if: always()
+        run: chown -R "$(stat -c '%u:%g' "$(dirname "${GITHUB_WORKSPACE}")")" "${GITHUB_WORKSPACE}"

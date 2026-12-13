@@ -2,15 +2,22 @@
 
 from __future__ import annotations
 
+from collections.abc import Generator
+from heapq import heapify
+from itertools import count
 from json import dumps
+from math import isfinite
+from os import getpid, kill
 from queue import Empty, PriorityQueue
-from threading import Condition, Thread
-from types import MappingProxyType
+from signal import SIGTERM
+from threading import Condition, RLock, Thread
+from time import monotonic, time
 from typing import (
     TYPE_CHECKING,
     Any,
     ClassVar,
     Final,
+    NotRequired,
     TypedDict,
     cast,
 )
@@ -28,6 +35,7 @@ from content.setting import Setting, TransitionableParameterSetting
 from PIL import Image
 from utils import const, mtrx
 from utils.helpers import to_kebab_case
+from utils.tracing import frame_trace
 from wg_utilities.decorators import process_exception
 from wg_utilities.loggers import get_streaming_logger
 
@@ -35,14 +43,27 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from numpy.typing import DTypeLike, NDArray
+    from opentelemetry.trace import Span, Tracer
     from utils.mqtt import MqttClient
 
     from .led_matrix_options import LedMatrixOptions
 
 LOGGER = get_streaming_logger(__name__)
 
+# The native fast path reads a private Pillow pointer. Both drivers accept this flag positionally.
+_USE_UNSAFE_PILLOW_POINTER: Final = False
 
-ContentParameters = MappingProxyType[str, str]
+
+ContentParameters = dict[str, str]
+
+
+def _is_requested(content: ContentBase[GridView] | ContentBase[mtrx.Canvas]) -> bool:
+    """Whether content still has an outstanding display request."""
+    return (
+        content.priority != const.MAX_PRIORITY
+        and isfinite(content.priority)
+        and content.stop_reason not in {StopType.CANCEL, StopType.EXPIRED}
+    )
 
 
 class ContentPayload(TypedDict):
@@ -50,7 +71,7 @@ class ContentPayload(TypedDict):
 
     id: str
     priority: float | None
-    parameters: ContentParameters
+    parameters: NotRequired[ContentParameters]
 
 
 class Dimensions(TypedDict):
@@ -60,21 +81,8 @@ class Dimensions(TypedDict):
     width: int
 
 
-class ContentQueue(
-    PriorityQueue[
-        tuple[
-            float,
-            ContentBase[Any],
-            ContentParameters,
-        ]
-    ],
-):
-    """Priority queue for content to be displayed on the matrix.
-
-    Each item is a tuple of the content's priority, the content itself, and any parameters.
-    The tuple contains the priority as well as the content to enable simple priority-based
-    sorting.
-    """
+class ContentQueue:
+    """Thread-safe queue with stable priorities and FIFO ordering for ties."""
 
     class MqttMeta(TypedDict):
         """Metadata for MQTT messages."""
@@ -82,100 +90,108 @@ class ContentQueue(
         id: str
         parameters: ContentParameters
 
-    def __init__(self, mqtt_client: MqttClient, topic_root: str, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-
+    def __init__(self, mqtt_client: MqttClient, topic_root: str) -> None:
+        self._queue: PriorityQueue[
+            tuple[
+                float,
+                int,
+                ContentBase[GridView] | ContentBase[mtrx.Canvas],
+                ContentParameters,
+            ]
+        ] = PriorityQueue()
+        self._sequence = count()
         self.mqtt_client = mqtt_client
-
         self.state_topic = f"/{topic_root.strip('/')}/state"
         self.attrs_topic = f"/{topic_root.strip('/')}/attributes"
-
-        self.mqtt_client.add_topic_callback(
-            self.attrs_topic,
-            self.validate_queue_content,
-        )
+        self.mqtt_client.add_topic_callback(self.attrs_topic, self.validate_queue_content)
 
     def get(
         self,
-        block: bool = True,  # noqa: FBT001,FBT002
+        block: bool = True,  # ruff:ignore[boolean-type-hint-positional-argument, boolean-default-value-positional-argument]
         timeout: float | None = None,
         *,
         pop: bool = True,
-    ) -> tuple[float, ContentBase[Any], ContentParameters]:
-        """Get the next item from the queue and send MQTT messages."""
+    ) -> tuple[
+        float,
+        ContentBase[GridView] | ContentBase[mtrx.Canvas],
+        ContentParameters,
+    ]:
+        """Select the next item using the priority captured when it was queued."""
         if pop:
-            next_content = super().get(block, timeout)
-        else:
-            try:
-                next_content = self.queue[0]
-            except IndexError as err:
-                raise Empty from err
-
-        if pop:
+            priority, _, content, parameters = self._queue.get(block, timeout)
+            content.priority = priority
             self.send_mqtt_messages()
+        else:
+            with self._queue.mutex:
+                if not self._queue.queue:
+                    raise Empty
 
-        return next_content
+                priority, _, content, parameters = self._queue.queue[0]
+
+        return priority, content, parameters
 
     def add(
         self,
-        content: ContentBase[Any],
+        content: ContentBase[GridView] | ContentBase[mtrx.Canvas],
         parameters: ContentParameters,
     ) -> None:
-        """Put an item into the queue and send MQTT messages."""
-        if content.priority in {None, const.MAX_PRIORITY}:
+        """Queue a content instance once, replacing an earlier request for it."""
+        if content.priority == const.MAX_PRIORITY or not isfinite(content.priority):
             LOGGER.warning(
-                "Content with ID `%s` has priority %s, not adding to queue",
+                "Content %s has invalid priority %s",
                 content.id,
                 content.priority,
             )
             return
 
-        super().put((round(content.priority, 3), content, parameters))
+        with self._queue.mutex:
+            self._queue.queue[:] = [
+                entry for entry in self._queue.queue if entry[2] is not content
+            ]
+            self._queue.queue.append(
+                (round(content.priority, 3), next(self._sequence), content, parameters),
+            )
+            heapify(self._queue.queue)
+            self._queue.not_empty.notify()
 
         self.send_mqtt_messages()
 
     def remove(
         self,
-        content: ContentBase[Any],
+        content: ContentBase[GridView] | ContentBase[mtrx.Canvas],
         parameters: ContentParameters,
     ) -> None:
-        """Remove an item from the queue and send MQTT messages."""
-        for prio, ctnt, prms in self.queue:
-            if ctnt is content and prms == parameters:
-                queued_priority = prio
-                break
-        else:
-            LOGGER.warning(
-                "Content with ID `%s` not found in queue",
-                content.id,
-            )
-            return
-
-        try:
-            self.queue.remove((queued_priority, content, parameters))
-        except ValueError as err:
-            if str(err) != "list.remove(x): x not in list":
-                raise
+        """Remove a request and restore heap ordering atomically."""
+        with self._queue.mutex:
+            self._queue.queue[:] = [
+                entry
+                for entry in self._queue.queue
+                if not (entry[2] is content and entry[3] == parameters)
+            ]
+            heapify(self._queue.queue)
 
         self.send_mqtt_messages()
 
-    def send_mqtt_messages(self) -> None:
-        """Send MQTT messages."""
-        attrs = self.mqtt_attributes
+    def empty(self) -> bool:
+        """Whether there is any queued content."""
+        return self._queue.empty()
 
+    def qsize(self) -> int:
+        """Number of queued requests."""
+        return self._queue.qsize()
+
+    def send_mqtt_messages(self) -> None:
+        """Publish a consistent queue snapshot, including tied priorities."""
+        attrs = self.mqtt_attributes
         self.mqtt_client.publish(
             topic=self.attrs_topic,
             payload=dumps(attrs),
             retain=True,
         )
-        self.mqtt_client.publish(
-            topic=self.state_topic,
-            payload=len(attrs),
-            retain=True,
-        )
+        self.mqtt_client.publish(topic=self.state_topic, payload=len(attrs), retain=True)
 
     def validate_queue_content(self, payload: dict[str, MqttMeta]) -> None:
-        """Ensure the (usually retained) MQTT messages match the queue."""
+        """Ensure the retained MQTT messages match the queue."""
         if payload != self.mqtt_attributes:
             self.send_mqtt_messages()
 
@@ -184,32 +200,42 @@ class ContentQueue(
         content_tuple: tuple[ContentBase[Any], ContentParameters],
     ) -> bool:
         """Check if the queue contains the content."""
-        return any((c, p) == content_tuple for _, c, p in self)
+        return any(c is content_tuple[0] and p == content_tuple[1] for _, c, p in self)
 
-    def __iter__(self) -> Iterator[tuple[float, ContentBase[Any], ContentParameters]]:
-        """Iterate over the queue."""
-        return iter(self.queue)
+    def __iter__(
+        self,
+    ) -> Iterator[
+        tuple[float, ContentBase[GridView] | ContentBase[mtrx.Canvas], ContentParameters]
+    ]:
+        """Iterate over an ordered snapshot rather than the live heap."""
+        with self._queue.mutex:
+            snapshot = sorted(self._queue.queue)
+
+        return iter(
+            (priority, content, parameters)
+            for priority, _, content, parameters in snapshot
+        )
 
     @property
     def mqtt_attributes(self) -> dict[str, MqttMeta]:
-        """Return the MQTT attributes of the queue."""
-        return {
-            f"{item[1].priority:.3f}": {
-                "id": item[1].id,
-                "parameters": item[2],
-            }
-            for item in self.queue
-        }
+        """MQTT attributes with stable queued priorities and unique keys for ties."""
+        attributes: dict[str, ContentQueue.MqttMeta] = {}
+        for priority, content, parameters in self:
+            key = f"{priority:.3f}"
+            suffix = 2
+            while key in attributes:
+                key = f"{priority:.3f}:{suffix}"
+                suffix += 1
+
+            attributes[key] = {"id": content.id, "parameters": parameters}
+
+        return attributes
 
 
 class Matrix:
     """Class for displaying track information on an RGB LED Matrix."""
 
     COMBINATION_OVERRIDES: ClassVar[dict[tuple[str, ...], tuple[str, ...]]] = {
-        ("clock", "raining-grid"): (
-            "clock",
-            "raining-grid",
-        ),  # Rainfall in front of clock
         ("clock", "now-playing"): ("now-playing", "clock"),
     }
     """Overrides for content combination ordering.
@@ -227,8 +253,10 @@ class Matrix:
         "show_refresh_rate": const.DEBUG_MODE,
         "limit_refresh_rate_hz": const.TICKS_PER_SECOND,
         "pwm_lsb_nanoseconds": 80,
-        # "pwm_dither_bits": 1,  # noqa: ERA001
+        # "pwm_dither_bits": 1,  # ruff:ignore[commented-out-code]
     }
+
+    PROGRESS_PUBLISH_INTERVAL: ClassVar[float] = 5.0
 
     canvas: mtrx.Canvas
     tick_condition: Condition
@@ -241,8 +269,11 @@ class Matrix:
         mqtt_client: MqttClient,
         content_works_with: dict[type[ContentBase[Any]], set[type[ContentBase[Any]]]],
         options: LedMatrixOptions = OPTIONS,
+        tracer: Tracer | None = None,
     ) -> None:
         self.mqtt_client = mqtt_client
+        self._tracer = tracer
+        self._next_frame_trace = 0.0
         self.content_works_with = content_works_with
 
         self._brightness_setting = TransitionableParameterSetting(
@@ -277,7 +308,7 @@ class Matrix:
         self.queue_content_topic = self.mqtt_topic("queue-content")
         self.mqtt_client.add_topic_callback(
             self.queue_content_topic,
-            self._on_content_message,
+            self.request_content,
         )
 
         self.current_content_topic = self.mqtt_topic("current-content")
@@ -287,13 +318,15 @@ class Matrix:
             topic_root=self.mqtt_topic("content-queue"),
         )
 
-        self._content_thread = Thread(target=self._content_loop)
+        self._content_lock = RLock()
+        self._content_thread: Thread | None = None
 
         # Setting via property to trigger MQTT update
         self.current_content: ContentBase[GridView] | ContentBase[mtrx.Canvas] | None = (
             None
         )
 
+        self._last_progress_publish = 0.0
         self.tick: int = 0
         self.tick_condition = Condition()
 
@@ -303,136 +336,132 @@ class Matrix:
         self,
         target_content: DynamicContent,
         combine_with: ContentBase[Any],
-    ) -> DynamicContent | Combination:
-        """Attempt to combine the current content with the target content.
+    ) -> Combination | None:
+        """Combine compatible content, returning None when they must play separately."""
+        if not isinstance(combine_with, DynamicContent) or target_content is combine_with:
+            return None
 
-        If a combination can't be made, the target content is returned as-is.
-        """
-        # Doesn't matter anyway
-        if not isinstance(combine_with, DynamicContent):
-            LOGGER.debug(
-                "Skipping combination attempt between current %r and target %r",
-                combine_with.id,
-                target_content.id,
-            )
-            return target_content
+        target_children = (
+            target_content.content
+            if isinstance(target_content, Combination)
+            else (target_content,)
+        )
+        current_children = (
+            combine_with.content
+            if isinstance(combine_with, Combination)
+            else (combine_with,)
+        )
+        children = tuple(
+            {
+                id(child): child
+                for child in (*current_children, *target_children)
+                if _is_requested(child)
+            }.values(),
+        )
+        if len(children) <= 1 or any(
+            not self._content_works_with(left, right)
+            for index, left in enumerate(children)
+            for right in children[index + 1 :]
+        ):
+            return None
 
-        if isinstance(combine_with, Combination):
-            # If it's already a Combination, check if the target content can be added
-            for combo_sub_content in combine_with.content:
-                if not self._content_works_with(target_content, combo_sub_content):
-                    LOGGER.debug(
-                        'Unable to add %r to existing Combination(content=("%s")): incompatible with %s',
-                        target_content.id,
-                        '", "'.join(combine_with.content_ids),
-                        combo_sub_content.id,
-                    )
-                    break
-            else:
-                LOGGER.debug(
-                    "Added %r to existing Combination(content=(%s))",
-                    target_content.id,
-                    ", ".join(combine_with.content_ids),
-                )
+        combination = (
+            combine_with
+            if isinstance(combine_with, Combination)
+            else target_content
+            if isinstance(target_content, Combination)
+            else cast("Combination", ContentBase.get("combination"))
+        )
+        combination.priority = min(child.priority for child in children)
+        combined_content = self._sort_content(*children)
+        if combine_with is not combination and combine_with.active:
+            combine_with.stop(StopType.COMBINED, reset_priority=False)
 
-                return combine_with.update_setting(
-                    "content",
-                    value=self._sort_content(
-                        *combine_with.content,
-                        target_content,
-                    ),
-                    invoke_callback=True,
-                )
-
-            # Combination can't be made
-            return target_content
-
-        if self._content_works_with(combine_with, target_content):
-            # Not a combination, but can be combined
-            combo_content = cast("Combination", ContentBase.get("combination"))
-            combo_content.priority = min(
-                combine_with.priority,
-                target_content.priority,
-            )
-
-            combined_content = self._sort_content(combine_with, target_content)
-
-            LOGGER.debug(
-                "Created new Combination(content=(%s)) with priority %.3f",
-                ", ".join(f"{c.id}@P{c.priority:.3f}" for c in combined_content),
-                combo_content.priority,
-            )
-
-            if combine_with.active:
-                # Force-stop the current content, it will be replaced by the combination
-                combine_with.stop(StopType.CANCEL, reset_priority=False)
-
-            return combo_content.update_setting(
+        if combination.content != combined_content:
+            combination.update_setting(
                 "content",
                 value=combined_content,
                 invoke_callback=True,
             )
 
-        LOGGER.debug(
-            "Unable to combine %r with %r",
-            combine_with,
-            target_content.id,
-        )
-
-        return target_content
+        return combination
 
     def _content_loop(self) -> None:
-        """Loop through the content queue."""
-        while not self._content_queue.empty():
-            self.current_content, parameters = self._get_next_content()
+        """Run rendering and terminate the service if its worker fails."""
+        try:
+            self._run_content_loop()
+        except Exception:
+            LOGGER.exception("Rendering worker failed; terminating for service recovery")
+            kill(getpid(), SIGTERM)
+
+    def _run_content_loop(self) -> None:
+        """Render queued content, serializing selection with incoming requests."""
+        while True:
+            with self._content_lock:
+                if self._content_queue.empty():
+                    self.clear_matrix()
+                    # Release ownership before a producer can decide whether to start a worker.
+                    self._content_thread = None
+                    return
+
+                try:
+                    content, parameters = self._get_next_content()
+                except Empty:
+                    continue
+
+                content.stop_reason = None
+                content.active = True
+                self.current_content = content
 
             LOGGER.info(
-                "Displaying content with ID `%s` at priority %s",
-                self.current_content.id,
-                self.current_content.priority,
+                "Displaying content %s at priority %s",
+                content.id,
+                content.priority,
             )
-
             set_content = (
-                self.set_image_swap_canvas  # DynamicContent
-                if self.current_content.canvas_count is None
-                else self.get_canvas_swap_canvas  # PreDefinedContent
+                self.set_image_swap_canvas
+                if content.canvas_count is None
+                else self.get_canvas_swap_canvas
             )
 
-            self.current_content.active = True
+            if content.active and (setup_gen := content.setup()) is not None:
+                for _ in setup_gen:
+                    if not content.active:
+                        break
 
-            self.current_content.update_setting(
-                "iterations_remaining",
-                self.current_content.iterations,
-            )
-            LOGGER.info(
-                "%s: Iterations remaining: %d",
-                self.current_content.id,
-                self.current_content.iterations_remaining,
-            )
-
-            while self.current_content.iterations_remaining > 0:
-                self.current_content.update_setting(
-                    "iterations_remaining",
-                    self.current_content.iterations_remaining - 1,
-                )
-
-                if (setup_gen := self.current_content.setup()) is not None:
-                    # Only run setup if it returns a generator
-                    LOGGER.info(
-                        "Running setup sequence for %s",
-                        self.current_content.id,
-                    )
-
-                    for _ in setup_gen:
-                        set_content()
-
-                # Actual loop through individual content instances:
-                for _ in self.current_content:
                     set_content()
 
-                self._handle_content_stop(parameters, set_content)
+            self._render_content(content, set_content)
+            self._handle_content_stop(parameters, set_content)
 
-        self.clear_matrix()
+    def _render_content(
+        self,
+        content: ContentBase[Any],
+        set_content: Callable[[], None],
+    ) -> None:
+        """Enter lazy iterators atomically with activation, then render without the lock."""
+        with self._content_lock:
+            if not content.active:
+                return
+
+            frames = iter(content)
+            try:
+                next(frames)
+            except StopIteration:
+                return
+
+        try:
+            if content.active:
+                set_content()
+
+            for _ in frames:
+                if not content.active:
+                    break
+
+                set_content()
+        finally:
+            if isinstance(frames, Generator):
+                frames.close()
 
     def _content_works_with(
         self,
@@ -454,31 +483,52 @@ class Matrix:
         dry_run: bool = False,
     ) -> tuple[ContentBase[Any], ContentParameters]:
         """Get the next content from the queue and check for available combinations."""
-        (
-            _,
-            next_content,
-            parameters,
-        ) = self._content_queue.get(pop=not dry_run)
+        while True:
+            _, next_content, parameters = self._content_queue.get(
+                block=False,
+                pop=not dry_run,
+            )
+            if dry_run:
+                return next_content, parameters
+
+            if isinstance(next_content, Combination) and (
+                len(next_content.content) <= 1
+                or any(not _is_requested(child) for child in next_content.content)
+            ):
+                for child in next_content.content:
+                    if _is_requested(child):
+                        self._content_queue.add(child, parameters)
+
+                continue
+
+            if not isinstance(next_content, Combination) and not _is_requested(
+                next_content,
+            ):
+                continue
+
+            break
 
         to_remove = []
 
         # Check if the new content can be combined with anything else that is queued
         for _, queued_content, q_prms in self._content_queue:
-            if isinstance(queued_content, DynamicContent) and isinstance(
-                combined := self._attempt_combination(
-                    queued_content,
-                    combine_with=next_content,
-                ),
-                Combination,
+            if (
+                isinstance(queued_content, DynamicContent)
+                and (
+                    combined := self._attempt_combination(
+                        queued_content,
+                        combine_with=next_content,
+                    )
+                )
+                is not None  # Incompatible content must remain queued for separate playback.
             ):
                 # Combination has been created, so overwrite the current content
                 next_content = combined
 
                 to_remove.append((queued_content, q_prms))
 
-        if not dry_run:
-            for queued_content, q_prms in to_remove:
-                self._content_queue.remove(queued_content, q_prms)
+        for queued_content, q_prms in to_remove:
+            self._content_queue.remove(queued_content, q_prms)
 
         return next_content, parameters
 
@@ -491,75 +541,76 @@ class Matrix:
         if self.current_content is None:
             return
 
-        if self.current_content.stop_reason == StopType.TRANSFORM_REQUIRED and isinstance(
-            self.current_content,
-            Combination,
+        if (
+            self.current_content.stop_reason
+            not in {
+                StopType.PRIORITY,
+                StopType.COMBINED,  # Preserve the content's state for reuse in the combination.
+                StopType.TRANSFORM_REQUIRED,
+            }
+            and (teardown_gen := self.current_content.teardown())
         ):
-            # Unlikely to ever be more than one iteration, but just in case
-            for c in self.current_content.content:
-                if c.active:  # Also unlikely, but for safety
-                    LOGGER.debug(
-                        "Adding %r to queue with priority %f from stopping combination",
-                        c.id,
-                        c.priority,
-                    )
-                    self._content_queue.add(c, {})  # type: ignore[arg-type]
-                else:
-                    LOGGER.warning(
-                        "Content %r with priority %f is not active, but is still in a"
-                        " combination that is stopping",
-                        c.id,
-                        c.priority,
-                    )
-
-        elif self.current_content.stop_reason != StopType.PRIORITY and (
-            teardown_gen := self.current_content.teardown()
-        ):
-            # Only run teardown if the stop isn't due to higher priority content
             LOGGER.info(
                 "Running teardown sequence for %s",
                 self.current_content.id,
             )
 
             for _ in teardown_gen:
+                if self.current_content.stop_reason in {
+                    StopType.PRIORITY,
+                    StopType.COMBINED,
+                }:
+                    break
+
                 set_content()
 
         self.current_content.active = False
 
         LOGGER.info("Content `%s` complete", self.current_content.id)
 
-        if (
-            self.current_content.priority != const.MAX_PRIORITY
-            and self.current_content.stop_reason
-            not in {StopType.CANCEL, StopType.EXPIRED}
-        ):
-            # This is checking that the next content isn't a combination that contains
-            # the current content (i.e. is replacing it)
-            next_content, _ = self._get_next_content(dry_run=True)
+        with self._content_lock:
+            if self.current_content.stop_reason in {
+                StopType.CANCEL,
+                StopType.EXPIRED,
+                StopType.COMBINED,
+            }:
+                return
 
-            if not (
-                isinstance(next_content, Combination)
-                and self.current_content in next_content.content
-            ):
-                self._content_queue.add(
-                    self.current_content,
-                    parameters,
-                )
-                LOGGER.debug(
-                    "Content `%s` re-added to queue with priority %s",
-                    self.current_content.id,
-                    self.current_content.priority,
-                )
+            remaining = (
+                self.current_content.content
+                if isinstance(self.current_content, Combination)
+                else (self.current_content,)
+            )
+            for content in remaining:
+                if _is_requested(content) and not any(
+                    isinstance(queued_content, Combination)
+                    and any(child is content for child in queued_content.content)
+                    for _, queued_content, _ in self._content_queue
+                ):
+                    self._content_queue.add(content, parameters)
 
     @process_exception(logger=LOGGER, raise_after_processing=False)
-    def _on_content_message(
+    def request_content(
         self,
         payload: ContentPayload,
     ) -> None:
-        """Add/remove content to/from the queue."""
+        """Apply a display request under the scheduler lock.
+
+        Args:
+            payload: Content identifier, priority or removal, and optional parameters.
+        """
+        with self._content_lock:
+            self._queue_content_message(payload)
+
+    def _queue_content_message(self, payload: ContentPayload) -> None:
+        """Apply a content request while holding the scheduler lock."""
         target_content = self._content[payload["id"]]
-        target_content.priority = payload["priority"] or const.MAX_PRIORITY
-        parameters = cast("ContentParameters", payload.get("parameters", {}))
+        priority = payload["priority"]
+        if priority is not None and not isfinite(priority):
+            raise ValueError("Content priority must be finite")
+
+        target_content.priority = const.MAX_PRIORITY if priority is None else priority
+        parameters = payload.get("parameters", {})
 
         if target_content.priority == const.MAX_PRIORITY:  # i.e. null, i.e. de-queue
             self._remove_content(target_content)
@@ -573,11 +624,14 @@ class Matrix:
             3,
         )
 
+        if target_content.stop_reason in {StopType.CANCEL, StopType.EXPIRED}:
+            target_content.stop_reason = None
+
         # If they're both dynamic, they could be combined
         if isinstance(target_content, DynamicContent) and self.current_content:
-            target_content = self._attempt_combination(
-                target_content,
-                self.current_content,
+            target_content = (
+                self._attempt_combination(target_content, self.current_content)
+                or target_content
             )
 
         if self.current_content is target_content:
@@ -587,6 +641,7 @@ class Matrix:
                 target_content.priority,
             )
             self.current_content.priority = target_content.priority
+            self._interrupt_for_queued_content()
             return
 
         if (
@@ -609,29 +664,50 @@ class Matrix:
             target_content.priority,
         )
 
-        # Lower value = higher priority
-        if (
-            self.current_content is not None
-            and self.current_content.priority is not None
-            and target_content.priority is not None
-            and target_content.priority < self.current_content.priority
-        ):
-            self.current_content.stop(StopType.PRIORITY, reset_priority=False)
-
+        self._interrupt_for_queued_content()
         self._start_content_thread()
 
-        return
+    def _interrupt_for_queued_content(self) -> None:
+        """Yield to the queue when its first request outranks the current content."""
+        if self.current_content is None or self.current_content.stop_reason in {
+            StopType.PRIORITY,
+            StopType.COMBINED,
+        }:
+            return
+
+        try:
+            priority, _, _ = self._content_queue.get(pop=False)
+        except Empty:
+            return
+
+        if priority < self.current_content.priority:
+            self.current_content.stop(StopType.PRIORITY, reset_priority=False)
 
     def _remove_content(self, target_content: ContentBase[Any]) -> None:
-        """Handle a request to remove content from the queue."""
-        for _, ctnt, prms in self._content_queue:
+        """Cancel active or queued content, including a suspended round.
+
+        Args:
+            target_content: Content whose display request was withdrawn.
+        """
+        for _, ctnt, prms in tuple(self._content_queue):
             if ctnt is target_content:
                 self._content_queue.remove(ctnt, prms)
+                if ctnt.stop_reason is StopType.PRIORITY:
+                    ctnt.stop(StopType.CANCEL)
+                    # Run synchronous cleanup without playing an exit animation over the alert.
+                    ctnt.teardown()
+
                 LOGGER.info(
                     "Removed content with ID `%s` from queue",
                     target_content.id,
                 )
-                break
+            elif isinstance(ctnt, Combination) and any(
+                child is target_content for child in ctnt.content
+            ):
+                self._content_queue.remove(ctnt, prms)
+                for child in ctnt.content:
+                    if child is not target_content:
+                        self._content_queue.add(child, prms)
 
         if self.current_content is target_content:
             LOGGER.info(
@@ -639,18 +715,24 @@ class Matrix:
                 target_content.id,
             )
             self.current_content.stop(StopType.CANCEL)
-        elif isinstance(self.current_content, Combination):
-            for combined_content in self.current_content.content:
-                if combined_content is target_content:
-                    combined_content.stop(StopType.CANCEL)
-                    LOGGER.info(
-                        "Removed content with ID `%s` from combination",
-                        target_content.id,
-                    )
-                    break
+        elif isinstance(self.current_content, Combination) and any(
+            child is target_content for child in self.current_content.content
+        ):
+            target_content.stop(StopType.CANCEL)
+            LOGGER.info(
+                "Removed content with ID `%s` from combination",
+                target_content.id,
+            )
 
     def _sort_content(self, *content: ContentBase[Any]) -> tuple[ContentBase[Any], ...]:
-        """Sort the content by priority, or override."""
+        """Order compatible layers from background to foreground.
+
+        Args:
+            content: Requested layers in scheduler order.
+
+        Returns:
+            Draw order, with rain over the print and clock and progress on top.
+        """
         if override_ids := self.COMBINATION_OVERRIDES.get(
             tuple(sorted(c.id for c in content)),
         ):
@@ -659,26 +741,23 @@ class Matrix:
         return tuple(
             sorted(
                 content,
-                key=lambda c: (not c.IS_OPAQUE, -c.priority),
+                key=lambda c: (
+                    c.id == "print-progress",
+                    c.id == "raining-grid",
+                    not c.IS_OPAQUE,
+                    -c.priority,
+                ),
             ),
         )
 
     def _start_content_thread(self) -> None:
-        """Start the content thread. If it has already been started, do nothing."""
-        if self._content_thread.is_alive():
-            LOGGER.debug("Content thread already running")
-        else:
-            try:
-                self._content_thread.start()
-                LOGGER.info("Started existing content thread")
-            except RuntimeError as err:
-                if str(err) != "threads can only be started once":
-                    raise
+        """Start a worker unless one already owns the queue."""
+        with self._content_lock:
+            if self._content_thread is not None:
+                return
 
-                self._content_thread = Thread(target=self._content_loop)
-                self._content_thread.start()
-
-                LOGGER.info("Started new content thread")
+            self._content_thread = Thread(target=self._content_loop)
+            self._content_thread.start()
 
     def clear_matrix(self) -> None:
         """Clear the matrix."""
@@ -690,21 +769,49 @@ class Matrix:
             )
         self.current_content = None
 
-        self.canvas.Clear()
-        self.swap_canvas()
+        with frame_trace(self._tracer, "blank", "none") as span:
+            self.canvas.Clear()
+            if span is not None:
+                span.add_event("canvas.cleared")
+
+            self.swap_canvas(span=span)
 
         LOGGER.info("Matrix cleared")
 
     def get_canvas_swap_canvas(self) -> None:
         """Get the canvas and swap it."""
-        self.swap_canvas(self.current_content.get_content())  # type: ignore[union-attr]
+        with frame_trace(
+            self._sample_tracer(),
+            "prepared",
+            type(self.current_content).__name__,
+        ) as span:
+            canvas = self.current_content.get_content()  # type: ignore[union-attr]
+            if span is not None:
+                span.add_event("canvas.selected")
+
+            self.swap_canvas(canvas, span=span)
 
     def new_canvas(self, image: Image.Image | None = None) -> mtrx.Canvas:
         """Return a new canvas, optionally with an image."""
         canvas = cast("mtrx.Canvas", self.matrix.CreateFrameCanvas())
 
         if image is not None:
-            canvas.SetImage(image.convert("RGB"))
+            # Handle transparency by compositing onto black background
+            if image.mode in {"RGBA", "LA"}:
+                # Create a black background and composite the image onto it
+                background = Image.new("RGB", image.size, (0, 0, 0))
+                background.paste(image, mask=image.split()[-1])
+                image = background
+            elif image.mode == "P" and "transparency" in image.info:
+                # Convert palette mode with transparency to RGBA first, then composite
+                image = image.convert("RGBA")
+                background = Image.new("RGB", image.size, (0, 0, 0))
+                background.paste(image, mask=image.split()[-1])
+                image = background
+            else:
+                image = image.convert("RGB")
+
+            canvas.SetImage(image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
 
         return canvas
 
@@ -733,32 +840,80 @@ class Matrix:
 
     def set_image_swap_canvas(self) -> None:
         """Set the image and swap the canvas."""
-        content_array = self.current_content.get_content()  # type: ignore[union-attr]
+        with frame_trace(
+            self._sample_tracer(),
+            "dynamic",
+            type(self.current_content).__name__,
+        ) as span:
+            content_array = self.current_content.get_content()  # type: ignore[union-attr]
 
-        self.array.fill(0)
+            self.array.fill(0)
 
-        x, y = self.current_content.position  # type: ignore[union-attr]
+            x, y = self.current_content.position  # type: ignore[union-attr]
 
-        self.array[
-            y : y + self.current_content.height,  # type: ignore[union-attr]
-            x : x + self.current_content.width,  # type: ignore[union-attr]
-        ] = content_array
+            self.array[
+                y : y + self.current_content.height,  # type: ignore[union-attr]
+                x : x + self.current_content.width,  # type: ignore[union-attr]
+            ] = content_array
 
-        image = Image.fromarray(self.array, "RGBA").convert("RGB")
+            image = Image.fromarray(self.array, "RGBA").convert("RGB")
 
-        self.canvas.SetImage(image)
+            if span is not None:
+                span.add_event("image.prepared")
 
-        self.swap_canvas(self.canvas)
+            self.canvas.SetImage(image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
 
-    def swap_canvas(self, content: mtrx.Canvas | None = None, /) -> None:
-        """Update the content of the canvas and increment the tick count."""
+            if span is not None:
+                span.add_event("canvas.uploaded")
+
+            self.swap_canvas(self.canvas, span=span)
+
+    def _sample_tracer(self) -> Tracer | None:
+        """Select at most one active frame per thirty seconds.
+
+        Returns:
+            The exporter-backed tracer when the sampling interval has elapsed.
+        """
+        if self._tracer is None or (now := monotonic()) < self._next_frame_trace:
+            return None
+
+        self._next_frame_trace = now + 30
+        return self._tracer
+
+    def swap_canvas(
+        self,
+        content: mtrx.Canvas | None = None,
+        /,
+        *,
+        span: Span | None = None,
+    ) -> None:
+        """Swap at VSync and wake the tick consumers.
+
+        Args:
+            content: Prepared canvas, defaulting to the drawing canvas.
+            span: Sampled frame receiving the swap completion time.
+        """
         self.canvas = self.matrix.SwapOnVSync(content or self.canvas)
+        if span is not None:
+            span.add_event("vsync.complete")
 
         self.tick += 1
 
-        self.tick_condition.acquire(timeout=const.TICK_LENGTH)
-        self.tick_condition.notify_all()
-        self.tick_condition.release()
+        if (
+            now := monotonic()
+        ) - self._last_progress_publish >= self.PROGRESS_PUBLISH_INTERVAL:
+            self.mqtt_client.publish(
+                topic=self.mqtt_topic("render-progress"),
+                payload=dumps({"frame": self.tick, "rendered_at": time()}),
+                retain=True,
+            )
+            self._last_progress_publish = now
+
+        if self.tick_condition.acquire(timeout=const.TICK_LENGTH):
+            try:
+                self.tick_condition.notify_all()
+            finally:
+                self.tick_condition.release()
 
     def zeros(self, *, dtype: DTypeLike = np.int_) -> NDArray[Any]:
         """Return a grid of zeros."""
@@ -773,12 +928,12 @@ class Matrix:
 
     @property
     def active(self) -> bool:
-        """Return whether content is currently playing."""
+        """Whether content is currently playing."""
         return self.current_content is not None and self.current_content.active
 
     @property
     def dimensions(self) -> Dimensions:
-        """Return the dimensions of the matrix."""
+        """Dimensions of the matrix."""
         return {
             "height": self.height,
             "width": self.width,
@@ -786,35 +941,38 @@ class Matrix:
 
     @property
     def height(self) -> int:
-        """Return the height of the matrix."""
+        """Height of the matrix."""
         return int(self.matrix.height)
 
     @property
     def width(self) -> int:
-        """Return the width of the matrix."""
+        """Width of the matrix."""
         return int(self.matrix.width)
 
     @property
     def brightness(self) -> int:
-        """Return the brightness of the matrix."""
+        """Brightness of the matrix."""
         return self._brightness
 
     @brightness.setter
     def brightness(self, value: int) -> None:
-        """Set the brightness of the matrix."""
+        """Apply the hardware brightness and refresh sleeping content.
+
+        Args:
+            value: The matrix brightness as a percentage.
+        """
         self._brightness = value
         self.matrix.brightness = value
 
         LOGGER.debug("Set brightness to %s (%i)", value, self.tick)
 
-        # If there is no content playing, actively swap the canvas to update the brightness
-        # Otherwise the brightness will be updated on each tick anyway
-        if self.current_content is None or self.current_content.is_sleeping:
+        # An idle panel already displays black. Its spare canvas can hold the last frame.
+        if (content := self.current_content) is not None and content.is_sleeping:
             self.swap_canvas()
 
     @property
     def current_content(self) -> ContentBase[Any] | None:
-        """Return the currently displaying content."""
+        """Currently displaying content."""
         return self._current_content
 
     @current_content.setter

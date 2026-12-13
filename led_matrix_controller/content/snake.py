@@ -1,153 +1,67 @@
-"""Snake game."""
+"""Autonomous Snake cellular automaton."""
 
 from __future__ import annotations
 
-import contextlib
-import enum
-import queue
-import random
+from collections import deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Annotated, ClassVar
+from functools import lru_cache
+from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import numpy as np
-from content.automaton import (
-    Automaton,
-    BooleanMask,
-    Direction,
-    MaskGen,
-    TargetSlice,
-)
-from utils import const
-from wg_utilities.loggers import get_streaming_logger
+from PIL import Image, ImageDraw, ImageFont
+from utils import MqttClient, const
 
-from .base import GridView, StateBase, StopType
-from .setting import (
-    FrequencySetting,
-    ParameterSetting,
-)
+from .automaton import Automaton, Mask, MaskGen, TargetSlice
+from .base import GridView, StateBase
+from .clock import Symbol
+from .dynamic_content import DynamicContent
+from .setting import FrequencySetting, ParameterSetting
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
-LOGGER = get_streaming_logger(__name__)
+    from numpy.typing import DTypeLike
+
+Cell = tuple[int, int]
+DIRECTIONS = ((0, 1), (1, 0), (0, -1), (-1, 0))
+CELL_SIZE = 4
+COLUMNS = (const.MATRIX_WIDTH - 4) // CELL_SIZE
+ROWS = (const.MATRIX_HEIGHT - 12) // CELL_SIZE
+START = ROWS // 2, COLUMNS // 2
+INITIAL_LENGTH = 3
+MAX_FOOD = 3
+RESTART_TICKS = const.seconds_to_ticks(2)
+TOPIC = f"/{const.HOSTNAME}/snake"
+APPLE = "#ff5446"
+GOLD = "#ffc54b"
+MINT = "#66ffbd"
 
 
-@enum.unique
 class State(StateBase):
-    """Enum representing the state of a cell."""
+    """States of a single playfield cell."""
 
-    NULL = 0, " "
-    HEAD = 1, "O", (62, 97, 42, 255)
-    BODY = 2, "o", (95, 156, 61, 255)
-    FOOD = 3, "*", (201, 134, 10, 255)
-
-
-@enum.unique
-class SnakeDirection(enum.Enum):
-    """Enum representing the direction of the snake."""
-
-    UP = enum.auto()
-    DOWN = enum.auto()
-    LEFT = enum.auto()
-    RIGHT = enum.auto()
-
-    @property
-    def is_horizontal(self) -> bool:
-        """Return True if the direction is horizontal."""
-        return self in {SnakeDirection.LEFT, SnakeDirection.RIGHT}
-
-    @property
-    def is_vertical(self) -> bool:
-        """Return True if the direction is vertical."""
-        return self in {SnakeDirection.UP, SnakeDirection.DOWN}
-
-    @property
-    def translation_direction(self) -> Direction:
-        """Return the translation direction of the snake."""
-        return Direction[self.name]
+    EMPTY = 0, " "
+    HEAD = 1, "O", (102, 255, 189, 255)
+    BODY = 2, "o", (19, 201, 148, 255)
+    FOOD = 3, "*", (255, 84, 70, 255)
 
 
-@dataclass(kw_only=True, slots=True)
+@dataclass(kw_only=True, slots=True, eq=False)
 class Snake(Automaton):
-    """Basic Snake game simulation."""
-
-    QUEUE_SIZE: ClassVar[int] = 20
-
-    TRACK_STATES_DURATION: ClassVar[tuple[int, ...]] = (
-        State.HEAD.state,
-        State.BODY.state,
-    )
+    """Run autonomous rounds on the display clock, including the restart delay."""
 
     IS_OPAQUE: ClassVar[bool] = True
-    # i.e. has a full background to overwrite previous content
-
     STATE: ClassVar[type[StateBase]] = State
-
-    turn_chance: Annotated[
-        int,
-        ParameterSetting(
-            minimum=0,
-            maximum=100,
-            fp_precision=4,
-            icon="mdi:dice-multiple",
-            unit_of_measurement="%",
-        ),
-    ] = 5
-    """Chance of the snake turning left or right on each tick."""
-
-    turn_cooldown: Annotated[
-        int,
-        ParameterSetting(
-            minimum=0,
-            maximum=const.MATRIX_WIDTH,
-            icon="mdi:timer-sand",
-            unit_of_measurement="ticks",
-        ),
-    ] = 16
-    """Number of ticks before the snake can turn again.
-
-    Prevents the snake from turning into itself too often.
-    """
-
-    last_turn_tick: int = field(init=False, repr=False, default=0)
 
     snake_speed: Annotated[
         int,
         FrequencySetting(
             minimum=1,
             maximum=1000,
-            invoke_settings_callback=True,
             icon="mdi:speedometer",
             unit_of_measurement="ticks",
         ),
     ] = 10
-    """Speed of the snake."""
-
-    snake_length: Annotated[
-        int,
-        ParameterSetting(
-            minimum=1,
-            maximum=const.MATRIX_WIDTH * const.MATRIX_HEIGHT,
-            icon="mdi:snake",
-            unit_of_measurement="cells",
-            ha_read_only=True,
-        ),
-    ] = 1
-
-    current_direction: SnakeDirection = field(
-        init=False,
-        repr=False,
-        default=SnakeDirection.UP,
-        compare=False,
-    )
-
-    head_location: tuple[int, int] = field(
-        init=False,
-        repr=False,
-        default=(const.MATRIX_WIDTH // 2, const.MATRIX_HEIGHT // 2),
-        compare=False,
-    )
-
     food_generation_freq: Annotated[
         int,
         FrequencySetting(
@@ -155,402 +69,409 @@ class Snake(Automaton):
             maximum=10000,
             icon="mdi:food-apple",
             unit_of_measurement="ticks",
-            invoke_settings_callback=True,
         ),
     ] = 100
-    """Frequency of food generation."""
-
-    food_count: Annotated[
+    turn_chance: Annotated[
         int,
         ParameterSetting(
             minimum=0,
-            maximum=const.MATRIX_WIDTH * const.MATRIX_HEIGHT,
-            icon="mdi:food",
-            unit_of_measurement="bits",
-            ha_read_only=True,
+            maximum=100,
+            icon="mdi:dice-multiple",
+            unit_of_measurement="%",
         ),
-    ] = 0
-    """Number of food cells."""
-
-    high_score: Annotated[
+    ] = 5
+    turn_cooldown: Annotated[
         int,
         ParameterSetting(
             minimum=0,
-            maximum=const.MATRIX_WIDTH * const.MATRIX_HEIGHT,
-            icon="mdi:trophy",
-            unit_of_measurement="bits",
-            ha_read_only=True,
+            maximum=64,
+            icon="mdi:timer-sand",
+            unit_of_measurement="ticks",
         ),
-    ] = 0
+    ] = 16
 
-    def setup(self) -> Generator[None, None, None]:
-        """Setup the snake."""
-        self.update_setting("snake_length", 1)
-        self.update_setting("food_count", 0)
+    head_location: Cell = field(default=START, init=False)
+    direction: Cell = field(default=DIRECTIONS[0], init=False)
+    snake_length: int = field(default=0, init=False)
+    food_count: int = field(default=0, init=False)
+    high_score: int = field(default=0, init=False)
+    status: Literal["playing", "lost", "won"] = field(default="playing", init=False)
 
-        self.pixels.fill(State.NULL.state)
+    _straight_moves: int = field(default=0, init=False)
+    _restart_ticks: int = field(default=0, init=False)
+    _tick_due: bool = field(default=False, init=False)
+    _image: GridView = field(init=False, repr=False)
+    _client: MqttClient | None = field(default=None, init=False, repr=False)
 
-        with contextlib.suppress(queue.Empty):
-            self.mask_queue.get(timeout=0.01)
+    @staticmethod
+    def zeros(*, dtype: DTypeLike = np.int_) -> GridView:
+        """Allocate a logical grid with room for the border and score strip on screen.
 
-        # Snake has its head in the middle and one body cell either above/below/next to it
-        self.head_location = (self.width // 2, self.height // 2)
-        self.pixels[self.head_location] = State.HEAD.state
+        Args:
+            dtype: Element type for states, ages or masks.
 
+        Returns:
+            An empty array with one entry per playable cell.
+        """
+        return np.zeros((ROWS, COLUMNS), dtype=dtype)
+
+    def attach(self, client: MqttClient) -> None:
+        """Report the current round to Home Assistant on broker connection.
+
+        Args:
+            client: Controller MQTT connection.
+        """
+        self._client = client
+        client.add_connect_callback(self._publish_counts)
+
+    def _publish_counts(self) -> None:
+        """Publish occupied cells and the session record to the household sensors."""
+        if self._client is None:
+            return
+
+        for name, value in (
+            ("snake-length", self.snake_length),
+            ("food-count", self.food_count),
+            ("high-score", self.high_score),
+        ):
+            self._client.publish(f"{TOPIC}/parameter/{name}", value, retain=True)
+
+    def _reset(self) -> None:
+        """Start moving towards the first apple on a fresh grid."""
+        row, col = self.head_location = START
+        self.direction = DIRECTIONS[0]
+        self.snake_length = INITIAL_LENGTH
+        self.status = "playing"
+        self._straight_moves = self._restart_ticks = self.frame_index = 0
+
+        self.pixels.fill(State.EMPTY.state)
+        self.durations.fill(0)
+        self.pixels[START] = State.HEAD.state
+        for age in range(1, INITIAL_LENGTH):
+            self.pixels[row, col - age] = State.BODY.state
+            self.durations[row, col - age] = age
+
+        self.pixels[row, col + 3] = State.FOOD.state
+        self.food_count = 1
+        self._publish_counts()
+        self._draw()
+
+    def _spawn_food(self) -> None:
+        """Place an apple uniformly among the remaining unoccupied cells."""
+        free = np.flatnonzero(self.pixels == State.EMPTY.state)
+        if free.size:
+            self.pixels.flat[const.RNG.choice(free)] = State.FOOD.state
+            self.food_count += 1
+
+    def _next_head(self) -> Cell | None:
+        """Find a shortest open route to food, with occasional discretionary turns.
+
+        Returns:
+            A neighbouring cell, or None if the walls and body trap the head.
+        """
+        row, col = self.head_location
+        dy, dx = self.direction
+        # The tail vacates its cell on any move into it.
+        blocked = (self.pixels == State.BODY.state) & (
+            self.durations < self.snake_length - 1
+        )
+        blocked[row, col] = True
+        available = [
+            (row + dr, col + dc)
+            for dr, dc in (self.direction, (-dx, dy), (dx, -dy))
+            if 0 <= row + dr < ROWS
+            and 0 <= col + dc < COLUMNS
+            and not blocked[row + dr, col + dc]
+        ]
+        if not available:
+            return None
+
+        if (
+            self._straight_moves >= self.turn_cooldown
+            and self.turn_chance
+            and const.RNG.integers(100) < self.turn_chance
+        ):
+            turns = [cell for cell in available if cell != (row + dy, col + dx)]
+            if turns:
+                return turns[const.RNG.integers(len(turns))]
+
+        queue = deque((cell, cell) for cell in available)
+        for cell in available:
+            blocked[cell] = True
+
+        while queue:
+            position, first = queue.popleft()
+            if self.pixels[position] == State.FOOD.state:
+                return first
+
+            y, x = position
+            for dr, dc in DIRECTIONS:
+                ny, nx = y + dr, x + dc
+                if 0 <= ny < ROWS and 0 <= nx < COLUMNS and not blocked[ny, nx]:
+                    blocked[ny, nx] = True
+                    queue.append(((ny, nx), first))
+
+        return available[0]
+
+    def _move(self) -> None:
+        """Choose a legal step and evolve head, body and tail simultaneously."""
+        if (destination := self._next_head()) is None:
+            self.status = "lost"
+            return
+
+        row, col = self.head_location
+        direction = destination[0] - row, destination[1] - col
+        self._straight_moves = (
+            self._straight_moves + 1 if direction == self.direction else 0
+        )
+        self.direction = direction
+        self.head_location = destination
+
+        if self.pixels[destination] == State.FOOD.state:
+            self.food_count -= 1
+            self.snake_length += 1
+            self.high_score = max(self.high_score, self.snake_length - INITIAL_LENGTH)
+            if self.snake_length == self.pixels.size:
+                self.status = "won"
+
+        self._apply_rules(self.pixels, self.frame_index)
+        body = self.pixels == State.BODY.state
+        self.durations[body] += 1
+        self.durations[~body] = 0
+
+    def _tick(self) -> None:
+        """Advance only the visible round or its end-of-round hold."""
+        if self.status != "playing":
+            self._restart_ticks += 1
+            if self._restart_ticks >= RESTART_TICKS:
+                self._reset()
+
+            return
+
+        self.frame_index += 1
+        previous = self.snake_length, self.food_count
+        moving = self.frame_index % self.snake_speed == 0
+        if moving:
+            self._move()
+
+        if self.status == "playing" and (
+            not self.food_count
+            or (
+                self.food_count < MAX_FOOD
+                and self.frame_index % self.food_generation_freq == 0
+            )
+        ):
+            self._spawn_food()
+
+        changed = previous != (self.snake_length, self.food_count)
+        if changed:
+            self._publish_counts()
+
+        if moving or changed:
+            self._draw()
+
+    # Run rules on demand so a worker cannot play ahead of the displayed board.
+    __iter__ = DynamicContent.__iter__
+
+    def refresh_content(self) -> Generator[None, None, None]:
+        """Present the saved frame before advancing the simulation on resumption.
+
+        Yields:
+            One matrix frame, including held frames between moves.
+        """
+        if not self.snake_length:
+            self._reset()
+
+        self._tick_due = False
         yield
 
-        self.roll_direction_dice(force=True)
+        while self.active:
+            self._tick_due = True
+            yield
 
-        LOGGER.info("Initial direction: %s", self.current_direction)
+    def teardown(self) -> None:
+        """Clear a cancelled round while keeping the session record."""
+        self.snake_length = self.food_count = 0
+        self._publish_counts()
 
-        if self.current_direction.is_vertical:
-            body_location = (
-                self.head_location[0] - self.current_direction.translation_direction,
-                self.head_location[1],
+    def get_content(self) -> GridView:
+        """Advance only when the scheduler presents the requested frame.
+
+        Returns:
+            The full RGBA image for this simulation tick.
+        """
+        if self._tick_due and self.active:
+            self._tick_due = False
+            self._tick()
+
+        return self._image
+
+    def _draw(self) -> None:
+        """Render the playfield, facing eyes and score strip at native panel size."""
+        image = _background(self.snake_length - INITIAL_LENGTH, self.high_score).copy()
+        draw = ImageDraw.Draw(image)
+
+        for y, x in np.argwhere(self.pixels == State.FOOD.state):
+            _apple(draw, 2 + CELL_SIZE * int(x), 10 + CELL_SIZE * int(y))
+
+        for y, x in np.argwhere(self.pixels == State.BODY.state):
+            left, top = 2 + CELL_SIZE * int(x), 10 + CELL_SIZE * int(y)
+            draw.rectangle((left, top, left + 3, top + 3), fill="#13c994")
+            draw.line((left, top + 3, left + 3, top + 3), fill="#00876f")
+
+        y, x = self.head_location
+        left, top = 2 + CELL_SIZE * x, 10 + CELL_SIZE * y
+        head_colour = APPLE if self.status == "lost" else MINT
+        draw.rectangle((left, top, left + 3, top + 3), fill=head_colour)
+        dy, dx = self.direction
+        for side in (-1, 1):
+            eye_x = 3.5 + CELL_SIZE * x + dx + 1.5 * dy * side
+            eye_y = 11.5 + CELL_SIZE * y + dy + 1.5 * dx * side
+            draw.point((int(eye_x), int(eye_y)), "#021b28")
+
+        if self.status in {"won", "lost"}:
+            border = GOLD if self.status == "won" else APPLE
+            draw.rounded_rectangle((0, 8, 63, 63), radius=3, outline=border)
+            banner_y = 49 if self.head_location[0] < ROWS // 2 else 22
+            draw.rectangle((1, banner_y - 6, 62, banner_y + 7), fill="#080c23")
+            draw.fontmode = "1"
+            draw.text(
+                (32, banner_y),
+                "YOU WIN" if self.status == "won" else "GAME OVER",
+                fill=border,
+                font=ImageFont.load_default(size=9),
+                anchor="mm",
             )
-        elif self.current_direction.is_horizontal:
-            body_location = (
-                self.head_location[0],
-                self.head_location[1] - self.current_direction.translation_direction,
-            )
 
-        self.pixels[body_location] = State.BODY.state
-
-        yield
-
-    def teardown(self) -> Generator[None, None, None]:
-        """Remove all remaining food."""
-        if self.stop_reason == StopType.EXPIRED:
-            yield from self._stop_rules_thread()
-
-            # Remove all remaining head/body cells at once
-            self.pixels[
-                (self.pixels == State.HEAD.state) | (self.pixels == State.BODY.state)
-            ] = State.NULL.state
-
-            while (
-                actual_food_count := (
-                    food_locs := np.argwhere(self.pixels == State.FOOD.state)
-                ).shape[0]
-            ) > 0:
-                self.pixels[tuple(food_locs[const.RNG.integers(food_locs.shape[0])])] = (
-                    State.NULL.state
-                )
-
-                for _ in range(5):
-                    yield
-
-                if (actual_food_count - 1) % 100 == 0:
-                    self.update_setting("food_count", actual_food_count - 1)
-
-            self.update_setting("snake_length", 1)
-            self.update_setting("food_count", actual_food_count)
-
-            LOGGER.info(
-                "Snake teardown complete with length=%d, food_count=%d, queue size=%d",
-                self.snake_length,
-                self.food_count,
-                self.mask_queue.qsize(),
-            )
-
-        yield
-
-    def check_food_consumption(self) -> None:
-        """Check if the snake has consumed food."""
-        actual_food_count = int((self.pixels == State.FOOD.state).sum())
-
-        if actual_food_count != self.food_count:
-            if (delta := self.food_count - actual_food_count) == 1 and self.active:
-                # If there's a positive delta of 1, the snake has consumed food
-                self.update_setting("snake_length", self.snake_length + delta)
-
-                if (
-                    new_high_score := max(self.snake_length, self.high_score)
-                ) > self.high_score:
-                    self.update_setting("high_score", new_high_score)
-
-                LOGGER.info(
-                    "Snake length increased by %d bits (high score: %d)",
-                    delta,
-                    self.high_score,
-                )
-            else:
-                LOGGER.warning("Food count changed by %d bits", delta)
-
-            # Update the food count to the actual count, whether it's positive or negative
-            self.update_setting("food_count", actual_food_count)
-
-    def roll_direction_dice(  # noqa: C901
-        self,
-        *,
-        force: bool = False,
-        current_edge: SnakeDirection | None = None,
-    ) -> bool:
-        """Change the direction to a random other direction. Chance of change is configurable."""
-        if force is False and random.randint(0, 100) >= self.turn_chance:  # noqa: S311
-            return False
-
-        match current_edge, self.current_direction:
-            case SnakeDirection.LEFT, SnakeDirection.UP:
-                self.current_direction = SnakeDirection.RIGHT
-            case SnakeDirection.LEFT, SnakeDirection.DOWN:
-                self.current_direction = SnakeDirection.RIGHT
-            case SnakeDirection.RIGHT, SnakeDirection.UP:
-                self.current_direction = SnakeDirection.LEFT
-            case SnakeDirection.RIGHT, SnakeDirection.DOWN:
-                self.current_direction = SnakeDirection.LEFT
-            case SnakeDirection.UP, SnakeDirection.LEFT:
-                self.current_direction = SnakeDirection.DOWN
-            case SnakeDirection.UP, SnakeDirection.RIGHT:
-                self.current_direction = SnakeDirection.DOWN
-            case SnakeDirection.DOWN, SnakeDirection.LEFT:
-                self.current_direction = SnakeDirection.UP
-            case SnakeDirection.DOWN, SnakeDirection.RIGHT:
-                self.current_direction = SnakeDirection.UP
-            case None, dirn if dirn.is_vertical:
-                self.current_direction = random.choice((  # noqa: S311
-                    SnakeDirection.LEFT,
-                    SnakeDirection.RIGHT,
-                ))
-            case None, dirn if dirn.is_horizontal:
-                self.current_direction = random.choice((  # noqa: S311
-                    SnakeDirection.UP,
-                    SnakeDirection.DOWN,
-                ))
-            case _:
-                raise ValueError(
-                    f"Invalid edge/direction: {current_edge}/{self.current_direction}",
-                )
-
-        self.last_turn_tick = self.frame_index
-
-        return True
-
-    def update_snake_direction(self) -> None:  # noqa: PLR0912, C901
-        """Update the snake's direction based on its location."""
-        edge = None
-        cooled_down = self.frame_index - self.last_turn_tick >= (
-            self.turn_cooldown * self.snake_speed
-        )
-
-        match self.head_location:
-            case (0, 0):  # Top-left corner
-                if self.current_direction == SnakeDirection.UP:
-                    self.current_direction = SnakeDirection.RIGHT
-                elif self.current_direction == SnakeDirection.LEFT:
-                    self.current_direction = SnakeDirection.DOWN
-
-            case (0, 63):  # Top-right corner
-                if self.current_direction == SnakeDirection.UP:
-                    self.current_direction = SnakeDirection.LEFT
-                elif self.current_direction == SnakeDirection.RIGHT:
-                    self.current_direction = SnakeDirection.DOWN
-
-            case (63, 0):  # Bottom-left corner
-                if self.current_direction == SnakeDirection.DOWN:
-                    self.current_direction = SnakeDirection.RIGHT
-                elif self.current_direction == SnakeDirection.LEFT:
-                    self.current_direction = SnakeDirection.UP
-
-            case (63, 63):  # Bottom-right corner
-                if self.current_direction == SnakeDirection.DOWN:
-                    self.current_direction = SnakeDirection.LEFT
-                elif self.current_direction == SnakeDirection.RIGHT:
-                    self.current_direction = SnakeDirection.UP
-
-            case (_, 0):  # Left edge
-                if self.current_direction == SnakeDirection.LEFT:
-                    self.roll_direction_dice(force=True)
-                else:
-                    edge = SnakeDirection.LEFT
-
-            case (_, 63):  # Right edge
-                if self.current_direction == SnakeDirection.RIGHT:
-                    self.roll_direction_dice(force=True)
-                else:
-                    edge = SnakeDirection.RIGHT
-
-            case (0, _):  # Top edge
-                if self.current_direction == SnakeDirection.UP:
-                    self.roll_direction_dice(force=True)
-                else:
-                    edge = SnakeDirection.UP
-
-            case (63, _):  # Bottom edge
-                if self.current_direction == SnakeDirection.DOWN:
-                    self.roll_direction_dice(force=True)
-                else:
-                    edge = SnakeDirection.DOWN
-
-            case _ if cooled_down:
-                self.roll_direction_dice()
-
-        if cooled_down and edge:
-            self.roll_direction_dice(current_edge=edge)
-
-    def __hash__(self) -> int:
-        """Return the hash of the automaton."""
-        return hash(self.id)
+        self._image = np.asarray(image)
 
 
-@Snake.rule(
-    State.HEAD,
-    frequency="snake_speed",
-    target_slice=(slice(None, -1), slice(None)),
-    predicate=lambda ca: ca.current_direction == SnakeDirection.UP,
-)
-def move_snake_head_up(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Move the snake's head up."""
-    prev_slice = ca.translate_slice(
-        target_slice,
-        vrt=SnakeDirection.DOWN.translation_direction,
-    )
-
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        ca.head_location = (
-            ca.head_location[0] + SnakeDirection.UP.translation_direction,
-            ca.head_location[1],
-        )
-
-        return (pixels[prev_slice] == State.HEAD.state) & (  # type: ignore[no-any-return]
-            (pixels[target_slice] == State.NULL.state)
-            | (pixels[target_slice] == State.FOOD.state)
-        )
-
-    return mask_gen
-
-
-@Snake.rule(
-    State.HEAD,
-    frequency="snake_speed",
-    target_slice=(slice(1, None), slice(None)),
-    predicate=lambda ca: ca.current_direction == SnakeDirection.DOWN,
-)
-def move_snake_head_down(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Move the snake's head down."""
-    prev_slice = ca.translate_slice(
-        target_slice,
-        vrt=SnakeDirection.UP.translation_direction,
-    )
-
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        ca.head_location = (
-            ca.head_location[0] + SnakeDirection.DOWN.translation_direction,
-            ca.head_location[1],
-        )
-
-        return (pixels[prev_slice] == State.HEAD.state) & (  # type: ignore[no-any-return]
-            (pixels[target_slice] == State.NULL.state)
-            | (pixels[target_slice] == State.FOOD.state)
-        )
-
-    return mask_gen
-
-
-@Snake.rule(
-    State.HEAD,
-    frequency="snake_speed",
-    target_slice=(slice(None), slice(None, -1)),
-    predicate=lambda ca: ca.current_direction == SnakeDirection.LEFT,
-)
-def move_snake_head_left(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Move the snake's head left."""
-    right_slice = ca.translate_slice(
-        target_slice,
-        hrz=SnakeDirection.RIGHT.translation_direction,
-    )
-
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        ca.head_location = (
-            ca.head_location[0],
-            ca.head_location[1] + SnakeDirection.LEFT.translation_direction,
-        )
-
-        return (pixels[right_slice] == State.HEAD.state) & (  # type: ignore[no-any-return]
-            (pixels[target_slice] == State.NULL.state)
-            | (pixels[target_slice] == State.FOOD.state)
-        )
-
-    return mask_gen
-
-
-@Snake.rule(
-    State.HEAD,
-    frequency="snake_speed",
-    target_slice=(slice(None), slice(1, None)),
-    predicate=lambda ca: ca.current_direction == SnakeDirection.RIGHT,
-)
-def move_snake_head_right(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Move the snake's head right."""
-    left_slice = ca.translate_slice(
-        target_slice,
-        hrz=SnakeDirection.LEFT.translation_direction,
-    )
-
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        ca.head_location = (
-            ca.head_location[0],
-            ca.head_location[1] + SnakeDirection.RIGHT.translation_direction,
-        )
-
-        return (pixels[left_slice] == State.HEAD.state) & (  # type: ignore[no-any-return]
-            (pixels[target_slice] == State.NULL.state)
-            | (pixels[target_slice] == State.FOOD.state)
-        )
-
-    return mask_gen
-
-
-@Snake.rule(State.BODY, frequency="snake_speed")
-def follow_head_with_body(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Follow the snake's head up with the body."""
-    durations = ca.durations[target_slice]
-
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        return (pixels[target_slice] == State.HEAD.state) & (durations >= 1)  # type: ignore[no-any-return]
-
-    return mask_gen
-
-
-@Snake.rule(State.NULL, frequency="snake_speed")
+@Snake.rule(State.EMPTY)
 def move_snake_tail(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Move the snake's tail."""
-    durations = ca.durations[target_slice]
+    """Clear the oldest segment unless the new length still includes it.
 
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        ca.update_snake_direction()
-        ca.check_food_consumption()
+    Args:
+        ca: Current Snake simulation.
+        target_slice: Playfield covered by the rule.
 
-        body_pixels = pixels[target_slice] == State.BODY.state
+    Returns:
+        A mask generator for cells falling behind the tail.
+    """
 
-        if body_pixels.sum() == 0 and ca.active:
-            ca.stop(StopType.EXPIRED)
+    def expired(_pixels: GridView) -> Mask:
+        """Select cells that have reached the tail's age.
 
-        return body_pixels & (  # type: ignore[no-any-return]
-            durations >= ca.snake_length * ca.snake_speed
-        )
+        Args:
+            _pixels: Grid before this move.
 
-    return mask_gen
+        Returns:
+            A mask of expired segments.
+        """
+        return np.greater_equal(ca.durations[target_slice], ca.snake_length - 1)
 
-
-@Snake.rule(State.FOOD, frequency="food_generation_freq")
-def generate_food(ca: Snake, target_slice: TargetSlice) -> MaskGen:
-    """Generate a single food cell at a random location."""
-
-    def mask_gen(pixels: GridView) -> BooleanMask:
-        # Find all NULL cells in the target_slice
-        target_pixels = pixels[target_slice]
-        null_indices = np.argwhere(target_pixels == State.NULL.state)
-        mask = np.zeros_like(target_pixels, dtype=bool)
-
-        # Pick one at random
-        mask[tuple(null_indices[const.RNG.choice(null_indices.shape[0])])] = True
-
-        ca.update_setting("food_count", int(ca.food_count + 1))
-
-        return mask
-
-    return mask_gen
+    return expired
 
 
-__all__ = ["Snake", "State"]
+@Snake.rule(State.BODY)
+def follow_head_with_body(_ca: Snake, target_slice: TargetSlice) -> MaskGen:
+    """Turn the previous head into the newest body cell.
+
+    Args:
+        _ca: Current Snake simulation.
+        target_slice: Playfield covered by the rule.
+
+    Returns:
+        A mask generator for the old head.
+    """
+    return lambda pixels: np.equal(pixels[target_slice], State.HEAD.state)
+
+
+@Snake.rule(State.HEAD)
+def move_snake_head(ca: Snake, target_slice: TargetSlice) -> MaskGen:
+    """Advance into the chosen cell, including a departing tail.
+
+    Args:
+        ca: Current Snake simulation.
+        target_slice: Playfield covered by the rule.
+
+    Returns:
+        A mask generator for the next head position.
+    """
+
+    def head(_pixels: GridView) -> Mask:
+        """Mark the destination selected by the steering rules.
+
+        Args:
+            _pixels: Grid before this move.
+
+        Returns:
+            A mask containing one destination cell.
+        """
+        mask = ca.fresh_mask()
+        mask[ca.head_location] = True
+        return mask[target_slice]
+
+    return head
+
+
+@lru_cache(maxsize=1)
+def _background(score: int, high_score: int) -> Image.Image:
+    """Reuse the grid and score strip between meals.
+
+    Args:
+        score: Apples eaten this round.
+        high_score: Most apples eaten in one round this session.
+
+    Returns:
+        The background to copy before drawing the moving cells.
+    """
+    image = Image.new("RGBA", (const.MATRIX_WIDTH, const.MATRIX_HEIGHT), "#030610")
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle((0, 8, 63, 63), radius=3, outline="#235489")
+    draw.point(
+        [
+            (4 + CELL_SIZE * col, 12 + CELL_SIZE * row)
+            for row in range(ROWS)
+            for col in range(COLUMNS)
+        ],
+        "#101c32",
+    )
+    _apple(draw, 2, 1)
+    _number(draw, 9, score, "#fff5dd")
+    draw.polygon(
+        [(42, 1), (44, 3), (45, 1), (46, 3), (48, 1), (47, 5), (43, 5)],
+        fill=GOLD,
+    )
+    _number(draw, 51, high_score, GOLD)
+
+    return image
+
+
+def _apple(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
+    """Draw a four-pixel-wide fruit with a leaf.
+
+    Args:
+        draw: Native-resolution panel drawing surface.
+        x: Left edge of the cell.
+        y: Top edge of the cell.
+    """
+    draw.rectangle((x, y + 1, x + 3, y + 2), fill=APPLE)
+    draw.line((x + 1, y + 3, x + 2, y + 3), fill="#e52846")
+    draw.point((x + 1, y + 1), "#ffe998")
+    draw.line((x + 2, y, x + 3, y), fill="#9eed3e")
+
+
+def _number(draw: ImageDraw.ImageDraw, x: int, value: int, colour: str) -> None:
+    """Draw a score using the clock's three-by-five digits.
+
+    Args:
+        draw: Native-resolution panel drawing surface.
+        x: Left edge of the first digit.
+        value: Apples collected in one round.
+        colour: Digit colour.
+    """
+    for digit in f"{value:03d}":
+        for row, column in np.argwhere(Symbol.get(digit, (1, 1))):
+            draw.point((x + int(column), 1 + int(row)), colour)
+
+        x += 4

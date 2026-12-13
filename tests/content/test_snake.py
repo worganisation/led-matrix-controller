@@ -1,0 +1,355 @@
+"""Exercise the autonomous Snake rules and priority interruptions."""
+
+from __future__ import annotations
+
+from itertools import islice
+from pathlib import Path
+from typing import TYPE_CHECKING, cast
+from unittest.mock import Mock, patch
+
+import numpy as np
+import pytest
+from content import GifViewer, RainingGrid, Snake, base
+from content.base import StopType
+from content.raining_grid import State as RainState
+from content.snake import (
+    COLUMNS,
+    INITIAL_LENGTH,
+    RESTART_TICKS,
+    ROWS,
+    START,
+    TOPIC,
+    State,
+)
+from models.matrix import Matrix
+from utils import const
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from content.base import GridView
+    from content.snake import Cell
+    from utils.mqtt import MqttClient
+
+
+@pytest.fixture
+def game(monkeypatch: pytest.MonkeyPatch) -> Snake:
+    """Isolate the registry and make food placement repeatable.
+
+    Args:
+        monkeypatch: Restore shared state after each test.
+
+    Returns:
+        An autonomous round with one tick per move.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(const, "RNG", np.random.default_rng(8822))
+    return Snake(snake_speed=1)
+
+
+def displayed_frames(game: Snake) -> Iterator[GridView]:
+    """Read the board for each frame selected for display.
+
+    Args:
+        game: Round being simulated.
+
+    Yields:
+        The pixels sent to the matrix on each tick.
+    """
+    for _ in game:
+        yield game.get_content()
+
+
+def place_snake(game: Snake, cells: list[Cell], food: Cell) -> None:
+    """Set up a connected trail with the head first and the oldest cell last.
+
+    Args:
+        game: Running automaton.
+        cells: Positions in trail order.
+        food: Position of the only apple.
+    """
+    game.pixels.fill(State.EMPTY.state)
+    game.durations.fill(0)
+    game.head_location = cells[0]
+    game.direction = cells[0][0] - cells[1][0], cells[0][1] - cells[1][1]
+    game.snake_length = len(cells)
+    for age, cell in enumerate(cells):
+        game.pixels[cell] = State.BODY.state if age else State.HEAD.state
+        game.durations[cell] = age
+
+    game.pixels[food] = State.FOOD.state
+    game.food_count = 1
+
+
+def test_independent_automata(game: Snake) -> None:
+    """Rain and Snake interpret overlapping cell numbers within their own rules.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    rain = RainingGrid()
+    assert State.by_value(1) is State.HEAD
+    assert RainState.by_value(1) is RainState.RAINDROP
+    assert all(isinstance(rule.to_state, State) for rule in game.rules)
+    assert rain.rules
+    assert all(isinstance(rule.to_state, RainState | tuple) for rule in rain.rules)
+
+
+def test_autonomous_food_growth_and_sensors(game: Snake, mqtt_client: MqttClient) -> None:
+    """Start moving immediately, consume an apple, turn towards the next and grow.
+
+    Args:
+        game: Isolated Snake automaton.
+        mqtt_client: Disconnected controller client.
+    """
+    game.attach(mqtt_client)
+    client = cast("Mock", mqtt_client)
+    frames = displayed_frames(game)
+    assert next(frames).shape == (64, 64, 4)
+
+    list(islice(frames, 3))
+    assert game.head_location == (6, 10)
+    assert game.snake_length == 4
+    assert game.high_score == 1
+    assert np.count_nonzero(game.pixels == State.FOOD.state) == game.food_count == 1
+    assert sorted(game.durations[game.pixels == State.BODY.state]) == [1, 2, 3]
+    client.publish.assert_any_call(f"{TOPIC}/parameter/snake-length", 4, retain=True)
+    client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 1, retain=True)
+    client.publish.assert_any_call(f"{TOPIC}/parameter/high-score", 1, retain=True)
+
+    list(islice(frames, 3))
+    assert game.head_location == (3, 10)
+    assert game.snake_length == 5
+    assert game.high_score == 2
+
+    game.stop(StopType.CANCEL)
+    game.teardown()
+    client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 0, retain=True)
+
+
+def test_turn_chance_respects_cooldown(game: Snake) -> None:
+    """Wait for the configured straight run before a discretionary turn.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    game.settings["turn_chance"].value = 100
+    game.settings["turn_cooldown"].value = 1
+    frames = displayed_frames(game)
+    next(frames)
+    next(frames)
+    assert game.head_location == (6, 8)
+    next(frames)
+    assert game.head_location in {(5, 8), (7, 8)}
+
+
+def test_escape_along_departing_tail(game: Snake) -> None:
+    """Escape from a corner through a tail that moves on this same tick.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    frames = displayed_frames(game)
+    next(frames)
+    place_snake(game, [(0, 0), (1, 0), (1, 1), (0, 1)], (0, 3))
+    next(frames)
+
+    assert game.head_location == (0, 1)
+    assert game.pixels[0, 1] == State.HEAD.state
+    assert game.durations[0, 1] == 0
+    assert np.count_nonzero(game.pixels == State.BODY.state) == 3
+
+
+def test_trapped_round_restarts_after_visible_delay(game: Snake) -> None:
+    """Hold the last valid board across an alert and start the next round unaided.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    frames = displayed_frames(game)
+    next(frames)
+    place_snake(game, [(0, 0), (1, 0), (1, 1), (0, 1), (0, 2)], (0, 3))
+    final = next(frames)
+    assert (game.status, game.head_location) == ("lost", (0, 0))
+
+    list(islice(frames, RESTART_TICKS - 1))
+    game.stop(StopType.PRIORITY, reset_priority=False)
+    game.stop_reason = None
+    resumed = displayed_frames(game)
+    np.testing.assert_array_equal(next(resumed), final)
+    next(resumed)
+    assert game.status == "playing"
+    assert game.snake_length == INITIAL_LENGTH
+    assert game.head_location == START
+    next(resumed)
+    assert game.head_location == (6, 8)
+
+
+def test_last_free_cell_wins(game: Snake) -> None:
+    """Eating the last free cell wins and preserves the record across rounds.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    frames = displayed_frames(game)
+    next(frames)
+    trail = [
+        (y, x if y % 2 == 0 else COLUMNS - 1 - x)
+        for y in range(ROWS)
+        for x in range(COLUMNS)
+    ]
+    place_snake(game, trail[1:], trail[0])
+    next(frames)
+    assert game.status == "won"
+    assert game.snake_length == game.pixels.size
+    assert game.food_count == 0
+
+    list(islice(frames, RESTART_TICKS))
+    assert game.snake_length == INITIAL_LENGTH
+    assert game.high_score == game.pixels.size - INITIAL_LENGTH
+
+
+def test_interrupt_between_frame_selection_and_display(game: Snake) -> None:
+    """Keep the last visible board if an alert takes the pending growth frame.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    frames = iter(game)
+    for _ in range(3):
+        next(frames)
+        game.get_content()
+
+    visible = game.pixels.copy()
+    next(frames)
+    game.stop(StopType.PRIORITY, reset_priority=False)
+    frames.close()
+
+    game.stop_reason = None
+    resumed = displayed_frames(game)
+    next(resumed)
+    np.testing.assert_array_equal(game.pixels, visible)
+    assert game.head_location == (6, 9)
+
+    next(resumed)
+    assert game.head_location == (6, 10)
+    assert game.high_score == 1
+
+
+def test_alerts_restore_game_and_both_countdowns(
+    game: Snake,
+    mqtt_client: MqttClient,
+) -> None:
+    """Play back-to-back alerts halfway through a move, then resume autonomously.
+
+    Args:
+        game: Isolated Snake automaton.
+        mqtt_client: Disconnected controller client.
+    """
+    game.snake_speed = 4
+    game.food_generation_freq = 15
+    bell = GifViewer(path=Path("alert/bell.gif"), frame_multiplier=10)
+    door = GifViewer(path=Path("door/animated.gif"), frame_multiplier=2)
+    driver = Mock(width=64, height=64)
+    with patch("models.matrix.mtrx.RGBMatrix", return_value=driver):
+        matrix = Matrix(mqtt_client=mqtt_client, content_works_with={Snake: set()})
+
+    matrix.register_content(game, bell, door)
+    boards = []
+    alerts = []
+
+    def display(canvas: object) -> object:
+        """Inject priority requests at real scheduler frame boundaries.
+
+        Args:
+            canvas: Frame being presented by the driver.
+
+        Returns:
+            The next drawing canvas.
+        """
+        if matrix.current_content is game:
+            boards.append((
+                matrix.array.copy(),
+                game.pixels.copy(),
+                game.durations.copy(),
+                game.frame_index,
+            ))
+            if len(boards) == 15:
+                matrix.request_content({"id": bell.id, "priority": 1})
+                matrix.request_content({"id": door.id, "priority": 2})
+            elif len(boards) == 18:
+                matrix.request_content({"id": game.id, "priority": None})
+        elif matrix.current_content is not None:
+            alerts.append(matrix.current_content.id)
+            assert game.stop_reason is StopType.PRIORITY
+            assert game.frame_index == 14
+            assert game.high_score == 1
+
+        return canvas
+
+    driver.SwapOnVSync.side_effect = display
+    with patch.object(matrix, "_start_content_thread"):
+        matrix.request_content({"id": game.id, "priority": 3})
+        matrix._run_content_loop()
+
+    assert alerts == [bell.id] * bell.canvas_count + [door.id] * door.canvas_count
+    before, restored, spawned, moved = boards[-4:]
+    np.testing.assert_array_equal(before[0], restored[0])
+    np.testing.assert_array_equal(before[1], restored[1])
+    np.testing.assert_array_equal(before[2], restored[2])
+    assert before[3] == restored[3] == 14
+
+    assert spawned[3] == 15
+    assert np.count_nonzero(spawned[1] == State.FOOD.state) == 2
+    assert moved[3] == 16
+    assert moved[1][5, 10] == State.HEAD.state
+    assert game.stop_reason is StopType.CANCEL
+    assert matrix.current_content is None
+
+
+def test_cancel_during_bell_starts_a_fresh_round(
+    game: Snake,
+    mqtt_client: MqttClient,
+) -> None:
+    """Withdraw the suspended request and reselect Snake during the same alert.
+
+    Args:
+        game: Isolated Snake automaton.
+        mqtt_client: Disconnected controller client.
+    """
+    bell = GifViewer(path=Path("alert/bell.gif"))
+    driver = Mock(width=64, height=64)
+    with patch("models.matrix.mtrx.RGBMatrix", return_value=driver):
+        matrix = Matrix(mqtt_client=mqtt_client, content_works_with={})
+
+    matrix.register_content(game, bell)
+    positions = []
+
+    def display(canvas: object) -> object:
+        """Cancel once the bell has taken over the panel.
+
+        Args:
+            canvas: Frame presented by the driver.
+
+        Returns:
+            The next drawing canvas.
+        """
+        if matrix.current_content is game:
+            positions.append(game.head_location)
+            if len(positions) == 4:
+                matrix.request_content({"id": bell.id, "priority": 1})
+            elif len(positions) == 5:
+                matrix.request_content({"id": game.id, "priority": None})
+        elif matrix.current_content is bell and game.stop_reason is StopType.PRIORITY:
+            matrix.request_content({"id": game.id, "priority": None})
+            matrix.request_content({"id": game.id, "priority": 3})
+
+        return canvas
+
+    driver.SwapOnVSync.side_effect = display
+    with patch.object(matrix, "_start_content_thread"):
+        matrix.request_content({"id": game.id, "priority": 3})
+        matrix._run_content_loop()
+
+    assert positions == [START, (6, 8), (6, 9), (6, 10), START]
+    assert game.high_score == 1

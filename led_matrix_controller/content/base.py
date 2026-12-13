@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 import math
 import re
 from abc import ABC, abstractmethod
@@ -19,26 +18,22 @@ from typing import (
     ClassVar,
     Generic,
     Literal,
-    Self,
     final,
 )
 
 import numpy as np
-from httpx import URL
 from numpy.typing import NDArray
 from typing_extensions import TypeVar
 from utils import const, mtrx
 from utils.helpers import camel_to_kebab_case
 from wg_utilities.loggers import get_streaming_logger
 
-from .setting import ParameterSetting, Setting, TransitionableParameterSetting
+from .setting import TransitionableParameterSetting
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection, Generator, Iterator
 
     from PIL import Image
-
-_BY_VALUE: dict[int, StateBase] = {}
 
 GridView = NDArray[np.int_]
 
@@ -55,22 +50,41 @@ class StateBase(Enum):
         char: str,
         color: tuple[int, int, int, int] = (0, 0, 0, 0),
     ) -> None:
+        """Describe a cell within its simulation's state enum.
+
+        Args:
+            value: Numeric state on the grid.
+            char: Text representation of the cell.
+            color: Red, green, blue and alpha channels.
+        """
         self._value_ = value
         self.state = value  # This is only really for type checkers, _value_ is the same but has a different type
         self.char = char
         self.color = color
-
-        _BY_VALUE[value] = self
 
     @classmethod
     def colormap(cls) -> GridView:
         """Return the color map of the states."""
         return np.array([state.color for state in cls], dtype=np.uint8)
 
-    @staticmethod
-    def by_value(value: int | np.int_) -> StateBase:
-        """Return the state by its value."""
-        return _BY_VALUE[int(value)]
+    @classmethod
+    def by_value(cls, value: int | np.int_) -> StateBase:
+        """Look up a cell in this simulation.
+
+        Args:
+            value: Numeric state on the grid.
+
+        Returns:
+            The corresponding member of this state enum.
+
+        Raises:
+            KeyError: If the simulation has no such state.
+        """
+        for member in cls:
+            if member.state == value:
+                return member
+
+        raise KeyError(int(value))
 
     def __hash__(self) -> int:
         """Return the hash of the value of the state."""
@@ -106,6 +120,9 @@ class StopType(Enum):
     e.g. Combination only has one content model, "transform" the current content into just that
     item
     """
+
+    COMBINED = auto()
+    """Content is continuing inside a queued combination."""
 
 
 ContentType = TypeVar("ContentType", GridView, mtrx.Canvas)
@@ -175,28 +192,6 @@ class ContentBase(ABC, Generic[ContentType]):
         ),
     ] = 0
 
-    settings: dict[str, Setting[Any]] = field(default_factory=dict)
-
-    iterations_remaining: Annotated[
-        int,
-        ParameterSetting(
-            minimum=0,
-            maximum=100,
-            icon="mdi:counter",
-            unit_of_measurement="iterations",
-        ),
-    ] = 1
-
-    iterations: Annotated[
-        int,
-        ParameterSetting(
-            minimum=0,
-            maximum=100,
-            icon="mdi:counter",
-            unit_of_measurement="iterations",
-        ),
-    ] = 5
-
     id_override: str | None = None
     priority: float = const.MAX_PRIORITY
 
@@ -215,8 +210,6 @@ class ContentBase(ABC, Generic[ContentType]):
             raise ValueError(f"Content with ID `{self.id}` already exists")
 
         _CONTENT_STORE[self.id] = self
-
-        self.iterations_remaining = self.iterations
 
     @staticmethod
     def get(content_id: str) -> ContentBase[ContentType]:
@@ -237,30 +230,37 @@ class ContentBase(ABC, Generic[ContentType]):
         """Convert the array to an image."""
 
     @final
-    def chain_generators(self) -> itertools.chain[None]:
-        """Chain the generators (setup, run, teardown) of the content."""
-        chain: list[Iterator[None]] = []
-
+    def chain_generators(self) -> Generator[None, None, None]:
+        """Run setup and playback, preserving state during priority interruptions."""
         if (setup := self.setup()) is not None:
-            chain.append(setup)
+            while self.active:
+                try:
+                    frame = next(setup)
+                except StopIteration:
+                    break
 
-        chain.append(iter(self))
+                if self.active:
+                    yield frame
 
-        if (teardown := self.teardown()) is not None:
-            chain.append(teardown)
+        if self.active:
+            yield from self
 
-        return itertools.chain(*chain)
+        if (
+            self.stop_reason not in {StopType.PRIORITY, StopType.COMBINED}
+            and (teardown := self.teardown()) is not None
+        ):
+            yield from teardown
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
         """Callback for when a setting is updated."""
         _ = self, update_setting
         raise NotImplementedError
 
-    def setup(self) -> Generator[None, None, None] | None:  # noqa: PLR6301
+    def setup(self) -> Generator[None, None, None] | None:  # ruff:ignore[no-self-use]
         """Perform any necessary setup."""
         return None
 
-    def teardown(self) -> Generator[None, None, None] | None:  # noqa: PLR6301
+    def teardown(self) -> Generator[None, None, None] | None:  # ruff:ignore[no-self-use]
         """Perform any necessary cleanup."""
         return None
 
@@ -274,43 +274,6 @@ class ContentBase(ABC, Generic[ContentType]):
 
         LOGGER.info("Stopped content with ID `%s`: %r", self.id, stop_type)
 
-    def update_setting(
-        self,
-        slug: str,
-        value: Any,
-        *,
-        invoke_callback: bool = False,
-    ) -> Self:
-        """Update a setting."""
-        setting = self.settings[slug]
-
-        setting.value = value
-
-        payload = dumps(
-            setting.value,
-            default=lambda x: x.id
-            if isinstance(x, ContentBase)
-            else self._json_encode(x),
-        )
-
-        LOGGER.debug(
-            "Sending payload %r (raw: %r) to topic %r",
-            payload,
-            setting.value,
-            setting.mqtt_topic,
-        )
-
-        setting.mqtt_client.publish(
-            setting.mqtt_topic,
-            payload,
-            retain=True,
-        )
-
-        if invoke_callback:
-            self.setting_update_callback(update_setting=slug)
-
-        return self
-
     @final
     def validate_setup(self) -> None:
         """Validate that the content has been set up correctly."""
@@ -319,27 +282,34 @@ class ContentBase(ABC, Generic[ContentType]):
 
     @property
     def id(self) -> str:
-        """Return the ID of the content."""
+        """ID of the content."""
         return self.id_override or camel_to_kebab_case(self.__class__.__name__)
 
     @cached_property
     def is_small(self) -> bool:
-        """Return whether the content is smaller than the matrix."""
+        """Whether the content is smaller than the matrix."""
         return self.shape < const.MATRIX_SHAPE
 
     @property
     def mqtt_attributes(self) -> str:
-        """Return extra attributes for the MQTT message."""
+        """Extra attributes for the MQTT message."""
         return dumps(self, default=self._json_encode)
 
     @property
     def position(self) -> tuple[int, int]:
-        """Return the position of the content."""
-        return self.x_pos, self.y_pos
+        """The draw origin clamped to the current frame dimensions.
+
+        Returns:
+            Horizontal and vertical offsets that keep the frame on the panel.
+        """
+        return (
+            max(0, min(self.x_pos, const.MATRIX_WIDTH - self.width)),
+            max(0, min(self.y_pos, const.MATRIX_HEIGHT - self.height)),
+        )
 
     @property
     def shape(self) -> tuple[int, int]:
-        """Return the shape of the content."""
+        """Shape of the content."""
         return self.height, self.width
 
     @abstractmethod
@@ -348,12 +318,12 @@ class ContentBase(ABC, Generic[ContentType]):
 
     @final
     @staticmethod
-    def _json_encode(obj: Any) -> Any:  # noqa: PLR0911,C901
+    def _json_encode(obj: Any) -> Any:  # ruff:ignore[too-many-return-statements, complex-structure]
         if hasattr(obj, "__json__"):
             with suppress(TypeError):
                 return obj.__json__()
 
-        if isinstance(obj, PathLike | URL):
+        if isinstance(obj, PathLike):
             return str(obj)
 
         if isinstance(obj, re.Pattern):
@@ -385,7 +355,7 @@ class ContentBase(ABC, Generic[ContentType]):
             return dumps(obj)
         except TypeError:
             if not callable(obj):
-                LOGGER.error("Could not serialize object (%s): %r", obj, obj)  # noqa: TRY400
+                LOGGER.error("Could not serialize object (%s): %r", obj, obj)  # ruff:ignore[error-instead-of-exception]
                 if not const.IS_PI:
                     raise
             return None

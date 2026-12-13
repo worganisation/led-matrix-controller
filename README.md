@@ -4,6 +4,41 @@
 
 This service is intended to be run on a Raspberry Pi and receives messages from a MQTT broker to control an LED matrix. I currently control my matrix from [Home Assistant](https://github.com/worgarside/home-assistant).
 
+## Deployment
+
+Published stable releases deploy to `pi@10.0.0.51` from the shared CC runner through the [LAN deployment SSH action](https://github.com/worganisation/github-config-files/tree/0b7ce9549e48edc9a4057ef9bd46acea5d2a6850/actions/lan-ssh). The `production-deploy` environment requires the `DEPLOY_SSH_PRIVATE_KEY` secret and `DEPLOY_SSH_KNOWN_HOSTS` variable containing the independently verified host key for `10.0.0.51`. The matching public key must be authorized for `pi`, and the runner firewall must allow SSH to that address.
+
+The Pi checkout is `/home/pi/led-matrix-controller`, with its `.env` file, `uv`, GNU Make, a C++ compiler, Python 3.11 development headers, and Cython available. The deployment user needs non-interactive sudo access to install the systemd units, reload systemd, and restart the matrix and installed audio processor services.
+
+The workflow fetches and runs `scripts/deploy-release.sh` from the selected release tag, so the deployment entrypoint is available even when the Pi has an older checkout. The same operation is available locally as `make deploy TAG=<tag>`. This rejects dirty checkouts and tags outside `origin/main` or without the deployment entrypoint, checks out the release in detached HEAD, installs locked runtime dependencies and the pinned native matrix bindings, installs systemd units, and restarts the matrix plus the audio processor when its unit is installed. Untracked submodule build outputs are preserved and do not block deployment; tracked submodule changes still block it. Runtime dependency sync preserves the separately installed native bindings. Each restarted service must keep the same process alive for ten seconds.
+
+To redeploy a published stable release containing the deployment script, run **Actions → Deploy MtrxPi Release → Run workflow** from `main` and enter its tag. Deployments to mtrxpi are serialized, and prereleases are excluded. A failed installation or health check fails the deployment; inspect the job output and service journal before retrying.
+
+When rolling mtrxpi back to a tag that omits `print_preview.service`, prepare the Pi before running the deployment workflow.
+
+1. In the Pi checkout, add `/.env.preview` on its own line to the file named by `git rev-parse --git-path info/exclude`. This keeps the private configuration in place and the checkout clean across tag switches.
+2. Run `sudo systemctl disable --now print_preview.service`. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`. Both queries return nonzero for these expected states.
+3. Deploy the older tag. Verify `git check-ignore -v .env.preview` still reports a matching rule and `git status --porcelain --ignore-submodules=untracked` is empty before the next deployment.
+
+## Development
+
+Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyAudio needs PortAudio development headers (`portaudio19-dev` on Debian). The Python and NumPy versions match the Pi deployment; dependency upgrades must retain compatibility with its native matrix bindings.
+
+`make run` starts the controller on the Pi. `make vscode-shortcut-1` starts the controller with the desktop matrix emulator; both use `led_matrix_controller/main.py`. The `rain` target is an alias for `run`, and content selection comes from MQTT.
+
+Unit tests and CodSpeed benchmarks have separate repository-owned workflows. Both install native dependencies in a Python 3.11 container. Unit tests exclude benchmarks; CodSpeed runs only `tests/benchmark`, without coverage or parallel test workers.
+
+Home Assistant discovers the controller’s numeric, enum, boolean and text content settings through retained MQTT configurations under `homeassistant/`. The controller publishes these on broker connection and reconnection, and when Home Assistant announces `online` on `homeassistant/status`. Settings share the MtrxPi device and use stable `mtrxpi_<content>_<setting>` unique IDs and default entity IDs. Retained commands use the setting topics, while actual values are published separately under each topic’s `/state` suffix in the control’s units. Discovery publishes current state alongside configuration, and accepted commands, completed transitions and programmatic changes refresh it without feeding state back into command processing. Connecting preserves saved commands. Home Assistant’s MQTT integration must have discovery enabled with its default prefix and birth topic.
+
+## Frame tracing
+
+The deployed display controller sends sampled frame traces to Alloy at `http://10.0.0.110:4318/v1/traces`. The release installer loads this default from `led_matrix_controller.service`. The controller’s `.env` can override `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` with a different receiver URL. To disable export on this Pi, remove the endpoint from `.env` and set `UnsetEnvironment=OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in a `[Service]` drop-in. Direct development runs require an explicit endpoint to enable export. [Private collector and routing](https://github.com/worganisation/infrastructure/blob/main/docs/observability.md#local-application-traces)
+
+In Grafana Explore, select **Application traces** and run `{ resource.service.name = "led-matrix-controller" && name = "matrix.frame" }`. The controller samples the first active frame and at most one active frame every 30 seconds thereafter. It also records each attempt to blank the panel. An idle display can go hours without a frame. The existing MQTT render-progress heartbeat continues during rendering.
+
+Filter on `span.matrix.frame.kind` for `dynamic`, `prepared`, or `blank`. A dynamic trace starts when the renderer requests the content pixels. Its events mark completion of image preparation, upload to the canvas, and the blocking VSync swap. Compare adjacent event timestamps to isolate panel upload cost. Prepared frames mark canvas selection and VSync; blank frames mark canvas clearing and VSync. A successful swap confirms the driver returned, while a physical display fault still requires observation of the panel.
+
+
 ## Content
 
 All content has the following parameters:
@@ -52,6 +87,16 @@ It can also display a plant growth simulation, where the plants grow according t
 | `leaf_growth_chance` | The chance of a leaf growing in a valid location on any given tick, between 0 and 100 |
 
 
+### Snake
+
+Snake is an autonomous cellular automaton. Once queued, it finds paths to apples, grows a segment for each apple and occasionally takes a random turn. The crown shows the best score since the controller started. If the snake gets trapped or fills the board, the result stays on screen for two seconds and the next round starts automatically.
+
+On MtrxPi, send `{"id":"snake","priority":3}` to `/mtrxpi/matrix/queue-content` to start the simulation. Send `{"id":"snake","priority":null}` to remove it. Give door and bell notifications lower numeric priorities, for example 1 and 2. Notifications interrupt Snake immediately. The board, movement, food and restart clocks pause until the same frame returns.
+
+Home Assistant's Snake Speed and Food Generation Freq controls set the ticks between moves and extra apples. The defaults are 10 and 100 ticks at 100 ticks per second. Up to three apples can be on the board. Eating the last apple immediately places another if space remains. Turn Chance controls the percentage chance of a random turn once the snake has travelled straight for the number of moves set by Turn Cooldown. Food and obstacle avoidance can prompt a turn at any time.
+
+For a desktop preview run `make snake` from the repository root with the [development dependencies](#development) and open [the emulator](http://localhost:8888). The simulation starts automatically and uses a disconnected MQTT client.
+
 ### Sorting Algorithms
 
 A visualisation of a number of sorting algorithms.
@@ -68,3 +113,15 @@ A visualisation of a number of sorting algorithms.
 | `completion_display_time` | The time to display the sorted array for, in seconds |
 | `iterations` | The number of iterations to run the sorting algorithm for before expiring the content |
 | `randomize_algorithm` | Whether to randomize the algorithm on each iteration |
+
+## Prusa print preview
+
+On mtrxpi, `print_preview.service` follows the Prusa's OctoPrint MQTT events directly and checks the active job on startup, reconnect and every 30 seconds. It downloads the exact local file and its Slicer Thumbnails image from OctoPrint. A low-priority worker renders linear PrusaSlicer model extrusions into a 64×64 grayscale GIF. The display can show the thumbnail while the GIF is being generated, or for the whole print when the file cannot be rendered.
+
+Put `OCTOPRINT_URL` (the private instance base URL) and `OCTOPRINT_API_KEY` in the Pi checkout's ignored, owner-readable `.env.preview`. Use a dedicated OctoPrint account with status, file-list and file-download permissions. HTTPS requires a trusted certificate. MQTT uses the existing broker settings in `.env`. The listener needs read access to `octoPrint/event/+` and write access to `/mtrxpi/current-print/state` and `/mtrxpi/current-print/image`. The listener spools G-code privately under `/var/cache/mtrxpi-print-preview` and removes it after rendering. The controller consumes the retained state and reads the matching image under `/run/mtrxpi-print-preview` through its `daemon` group. The release installer builds the C rasterizer and installs the systemd unit. Release deployment enables and starts the companion when `.env.preview` is present. Check it with `journalctl -u print_preview.service`.
+
+Home Assistant discovers `image.mtrxpi_current_print` on the MtrxPi device. Its retained MQTT payload shows the slicer thumbnail, then the full 64×64 grayscale GIF, and a blank frame when the print ends. The matrix applies its colour and size settings locally.
+
+The display queues `current-print` and `print-progress` independently at priority 4. The progress bar fills the bottom row from left to right using elapsed print time divided by elapsed plus estimated remaining time. While OctoPrint has no usable ETA, it uses the fraction of the G-code file read. Use `switch.mtrxpi_print_progress_enabled` for the bar and the preview colour light’s power control for the GIF. Either layer can run alone or together with the clock and rain. Raindrops and plants draw over the model and clock, while the progress bar stays visible on the bottom row. A queued clock draws in front and urgent door or bell content can interrupt it. Pause keeps the preview visible. Completion, failure, cancellation or an expired 90-second lease clears the print and preserves other content. Selecting an idle preview expires it before its first frame.
+
+Home Assistant MQTT discovery provides the **Current Print Size** percentage slider and **Prusa Preview Colour** RGB picker. At 100% the model fills its longest projected dimension over the rotation. Size changes centre both preview types; the colour changes only the shaded GIF. The picker's power control hides or shows the preview. Direct MQTT clients can send a comma-separated RGB triplet such as `255,128,0` to `prusa/preview/colour/set`. The controller prepares the selected palette and size off the display loop.
