@@ -23,6 +23,7 @@ from content.snake import (
 )
 from models.matrix import Matrix
 from utils import const
+from utils.mqtt_discovery import register_discovery
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -102,7 +103,7 @@ def test_autonomous_food_growth_and_sensors(game: Snake, mqtt_client: MqttClient
         game: Isolated Snake automaton.
         mqtt_client: Disconnected controller client.
     """
-    game.attach(mqtt_client)
+    register_discovery(mqtt_client, (game,))
     client = cast("Mock", mqtt_client)
     frames = displayed_frames(game)
     assert next(frames).shape == (64, 64, 4)
@@ -113,9 +114,14 @@ def test_autonomous_food_growth_and_sensors(game: Snake, mqtt_client: MqttClient
     assert game.high_score == 1
     assert np.count_nonzero(game.pixels == State.FOOD.state) == game.food_count == 1
     assert sorted(game.durations[game.pixels == State.BODY.state]) == [1, 2, 3]
-    client.publish.assert_any_call(f"{TOPIC}/parameter/snake-length", 4, retain=True)
-    client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 1, retain=True)
-    client.publish.assert_any_call(f"{TOPIC}/parameter/high-score", 1, retain=True)
+    client.publish.assert_any_call(
+        f"{TOPIC}/parameter/snake-length",
+        4,
+        qos=1,
+        retain=True,
+    )
+    client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 1, qos=1, retain=True)
+    client.publish.assert_any_call(f"{TOPIC}/parameter/high-score", 1, qos=1, retain=True)
 
     list(islice(frames, 3))
     assert game.head_location == (3, 10)
@@ -124,7 +130,7 @@ def test_autonomous_food_growth_and_sensors(game: Snake, mqtt_client: MqttClient
 
     game.stop(StopType.CANCEL)
     game.teardown()
-    client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 0, retain=True)
+    client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 0, qos=1, retain=True)
 
 
 def test_boolean_intervals_keep_last_valid_rates(game: Snake) -> None:
@@ -350,7 +356,7 @@ def test_cancel_with_bell_starts_a_fresh_round(
         matrix = Matrix(mqtt_client=mqtt_client, content_works_with={})
 
     matrix.register_content(game, bell)
-    game.attach(mqtt_client)
+    register_discovery(mqtt_client, (game,))
     positions = []
     bell_started = False
 
@@ -386,6 +392,7 @@ def test_cancel_with_bell_starts_a_fresh_round(
             cast("Mock", mqtt_client).publish.assert_any_call(
                 f"{TOPIC}/parameter/snake-length",
                 0,
+                qos=1,
                 retain=True,
             )
             if timing != "same_frame":

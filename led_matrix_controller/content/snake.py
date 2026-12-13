@@ -37,6 +37,18 @@ GOLD = "#ffc54b"
 MINT = "#66ffbd"
 
 
+def counter_topic(slug: str) -> str:
+    """Build the retained MQTT topic shared by a counter and its discovery entry.
+
+    Args:
+        slug: Snake counter name in snake case.
+
+    Returns:
+        The counter's state topic on this controller.
+    """
+    return f"{TOPIC}/parameter/{slug.replace('_', '-')}"
+
+
 class State(StateBase):
     """States of a single playfield cell."""
 
@@ -53,6 +65,8 @@ class Snake(Automaton):
     IS_OPAQUE: ClassVar[bool] = True
     STATE: ClassVar[type[StateBase]] = State
 
+    x_pos: int = 0
+    y_pos: int = 0
     snake_speed: Annotated[
         int,
         FrequencySetting(
@@ -103,7 +117,7 @@ class Snake(Automaton):
     _restart_ticks: int = field(default=0, init=False)
     _tick_due: bool = field(default=False, init=False)
     _image: GridView = field(init=False, repr=False)
-    _client: MqttClient | None = field(default=None, init=False, repr=False)
+    mqtt_client: MqttClient | None = field(default=None, init=False, repr=False)
 
     @staticmethod
     def zeros(*, dtype: DTypeLike = np.int_) -> GridView:
@@ -117,26 +131,17 @@ class Snake(Automaton):
         """
         return np.zeros((ROWS, COLUMNS), dtype=dtype)
 
-    def attach(self, client: MqttClient) -> None:
-        """Report the current round to Home Assistant on broker connection.
-
-        Args:
-            client: Controller MQTT connection.
-        """
-        self._client = client
-        client.add_connect_callback(self._publish_counts)
-
-    def _publish_counts(self) -> None:
-        """Publish occupied cells and the session record to the household sensors."""
-        if self._client is None:
+    def publish_counts(self) -> None:
+        """Report the board counters and session record to Home Assistant."""
+        if self.mqtt_client is None:
             return
 
-        for name, value in (
-            ("snake-length", self.snake_length),
-            ("food-count", self.food_count),
-            ("high-score", self.high_score),
+        for slug, value in (
+            ("snake_length", self.snake_length),
+            ("food_count", self.food_count),
+            ("high_score", self.high_score),
         ):
-            self._client.publish(f"{TOPIC}/parameter/{name}", value, retain=True)
+            self.mqtt_client.publish(counter_topic(slug), value, qos=1, retain=True)
 
     def _reset(self) -> None:
         """Start moving towards the first apple on a fresh grid."""
@@ -155,7 +160,7 @@ class Snake(Automaton):
 
         self.pixels[row, col + 3] = State.FOOD.state
         self.food_count = 1
-        self._publish_counts()
+        self.publish_counts()
         self._draw()
 
     def _spawn_food(self) -> None:
@@ -267,7 +272,7 @@ class Snake(Automaton):
 
         changed = previous != (self.snake_length, self.food_count)
         if changed:
-            self._publish_counts()
+            self.publish_counts()
 
         if moving or changed:
             self._draw()
@@ -294,7 +299,7 @@ class Snake(Automaton):
     def teardown(self) -> None:
         """Clear a cancelled round while keeping the session record."""
         self.snake_length = self.food_count = 0
-        self._publish_counts()
+        self.publish_counts()
 
     def get_content(self) -> GridView:
         """Advance only when the scheduler presents the requested frame.

@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from content.current_print import COLOUR_TOPIC, CurrentPrint
 from content.setting import TransitionableSettingMixin
-from content.snake import Snake
+from content.snake import Snake, counter_topic
 from print_preview.protocol import IMAGE_TOPIC
 
 if TYPE_CHECKING:
@@ -18,6 +18,8 @@ if TYPE_CHECKING:
     from content.setting import S, Setting
 
     from .mqtt import MqttClient
+
+_DEVICE = {"identifiers": ["mtrxpi"], "name": "MtrxPi"}
 
 
 def _title(value: str) -> str:
@@ -33,10 +35,6 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
     Returns:
         Discovery topic and configuration for controls managed by the controller.
     """
-    # Home Assistant YAML owns the Snake settings and counters.
-    if isinstance(setting.instance, Snake):
-        return None
-
     payload: dict[str, object] = {}
 
     if setting.type_ in {int, float}:
@@ -82,7 +80,7 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
         name=f"{_title(setting.instance.id)}: {_title(setting.slug)}",
         unique_id=unique_id,
         default_entity_id=f"{domain}.{unique_id}",
-        device={"identifiers": ["mtrxpi"], "name": "MtrxPi"},
+        device=_DEVICE,
         command_topic=setting.mqtt_topic,
         state_topic=f"{setting.mqtt_topic}/state",
         icon=setting.icon,
@@ -105,6 +103,31 @@ def register_discovery(
     configs: list[tuple[str, str]] = []
     state_publishers: list[Callable[[], None]] = []
     for content in contents:
+        if isinstance(content, Snake):
+            content.mqtt_client = mqtt_client
+            state_publishers.append(content.publish_counts)
+
+            for slug, icon, unit in (
+                ("snake_length", "mdi:snake", "cells"),
+                ("food_count", "mdi:food", "bits"),
+                ("high_score", "mdi:trophy", "bits"),
+            ):
+                unique_id = f"mtrxpi_snake_{slug}"
+                configs.append((
+                    f"homeassistant/sensor/{unique_id}/config",
+                    dumps({
+                        "name": f"Snake: {_title(slug)}",
+                        "unique_id": unique_id,
+                        "default_entity_id": f"sensor.{unique_id}",
+                        "device": _DEVICE,
+                        "state_topic": counter_topic(slug),
+                        "state_class": "measurement",
+                        "unit_of_measurement": unit,
+                        "force_update": True,
+                        "icon": icon,
+                    }),
+                ))
+
         if isinstance(content, CurrentPrint):
             configs.extend((
                 (
@@ -113,7 +136,7 @@ def register_discovery(
                         "name": "Current Print",
                         "unique_id": "mtrxpi_current_print_image",
                         "default_entity_id": "image.mtrxpi_current_print",
-                        "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
+                        "device": _DEVICE,
                         "image_topic": IMAGE_TOPIC,
                         "content_type": "image/gif",
                     }),
@@ -123,7 +146,7 @@ def register_discovery(
                     dumps({
                         "name": "Prusa Preview Colour",
                         "unique_id": "mtrxpi_current_print_colour",
-                        "device": {"identifiers": ["mtrxpi"], "name": "MtrxPi"},
+                        "device": _DEVICE,
                         "command_topic": f"{COLOUR_TOPIC}/power/set",
                         "state_topic": f"{COLOUR_TOPIC}/power/state",
                         "rgb_command_topic": f"{COLOUR_TOPIC}/set",
@@ -139,7 +162,24 @@ def register_discovery(
                 setting.state_topic = f"{setting.mqtt_topic}/state"
                 state_publishers.append(setting.publish_state)
 
+    _register_discovery_callbacks(mqtt_client, configs, state_publishers)
+
+
+def _register_discovery_callbacks(
+    mqtt_client: MqttClient,
+    configs: list[tuple[str, str]],
+    state_publishers: list[Callable[[], None]],
+) -> None:
+    """Restore discovery and state on broker connections and Home Assistant births.
+
+    Args:
+        mqtt_client: Controller broker connection.
+        configs: Discovery topics and their encoded payloads.
+        state_publishers: Callbacks that read and publish current values.
+    """
+
     def publish_configs() -> None:
+        """Announce all entities before publishing their current values."""
         for topic, payload in configs:
             mqtt_client.publish(topic, payload, qos=1, retain=True)
 
@@ -147,6 +187,11 @@ def register_discovery(
             publish_state()
 
     def on_home_assistant_status(status: str | None) -> None:
+        """Restore entities when Home Assistant comes online.
+
+        Args:
+            status: Home Assistant's MQTT availability message.
+        """
         if status == "online":
             publish_configs()
 

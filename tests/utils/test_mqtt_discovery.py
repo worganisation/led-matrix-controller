@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from json import loads
+from json import dumps, loads
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
 
@@ -14,6 +14,7 @@ from content.setting import (
     TransitionableFrequencySetting,
     TransitionableParameterSetting,
 )
+from content.snake import TOPIC, Snake
 from main import get_library
 from paho.mqtt.client import MQTTMessage
 from utils.mqtt import MqttClient
@@ -45,7 +46,11 @@ def mqtt_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[MqttClient]:
 
 
 def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -> None:
-    """Successful reconnects and HA births republish configurations and actual state."""
+    """Verify that reconnects and HA births republish configs and current state.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
     paho = cast("Mock", mqtt_client._client)
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     register_discovery(mqtt_client, contents)
@@ -56,14 +61,21 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
     mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
     first_configs = paho.publish.call_args_list.copy()
-    assert len(first_configs) == 82
-    assert all(
-        (call.args[0].endswith("/config") or call.args[0].endswith("/state"))
-        and call.kwargs["retain"]
-        and call.kwargs["qos"] == 1
+    configs = {
+        call.args[0]: loads(call.args[1])
         for call in first_configs
+        if call.args[0].endswith("/config")
+    }
+    expected_states = {
+        payload["state_topic"]
+        for topic, payload in configs.items()
+        if topic.split("/")[1] in {"number", "select", "switch", "text", "sensor"}
+    }
+    assert {call.args[0] for call in first_configs} == configs.keys() | expected_states
+    assert len(first_configs) == len(configs) + len(expected_states)
+    assert all(
+        call.kwargs["retain"] and call.kwargs["qos"] == 1 for call in first_configs
     )
-    assert len({call.args[0] for call in first_configs}) == len(first_configs)
 
     callback = paho.message_callback_add.call_args.args[1]
     paho.reset_mock()
@@ -80,6 +92,67 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
     message.payload = b"online"
     callback(paho, None, message)
     assert paho.publish.call_args_list == first_configs
+
+
+def test_snake_discovery_restores_commands_and_live_counts(
+    mqtt_client: MqttClient,
+) -> None:
+    """Use discovered controls and recover the running board after an HA birth.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
+    game = Snake()
+    paho = cast("Mock", mqtt_client._client)
+    for setting in game.settings.values():
+        setting.matrix = Mock()
+        mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+
+    register_discovery(mqtt_client, (game,))
+    mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
+    configs = {
+        payload["default_entity_id"]: payload
+        for call in paho.publish.call_args_list
+        if call.args[0].endswith("/config") and (payload := loads(call.args[1]))
+    }
+    controls = {
+        "snake_speed": ("frequency/snake-speed", 1),
+        "food_generation_freq": ("frequency/food-generation-freq", 200),
+        "turn_chance": ("parameter/turn-chance", 0),
+        "turn_cooldown": ("parameter/turn-cooldown", 8),
+    }
+    counters = {"snake_length": 4, "food_count": 1, "high_score": 1}
+    assert set(configs) == {f"number.mtrxpi_snake_{slug}" for slug in controls} | {
+        f"sensor.mtrxpi_snake_{slug}" for slug in counters
+    }
+    callbacks = dict(call.args for call in paho.message_callback_add.call_args_list)
+    for slug, (suffix, value) in controls.items():
+        config = configs[f"number.mtrxpi_snake_{slug}"]
+        topic = config["command_topic"]
+        assert topic == f"{TOPIC}/{suffix}"
+        message = MQTTMessage(topic=topic.encode())
+        message.payload = dumps(value).encode()
+        message.retain = True
+        callbacks[topic](paho, None, message)
+
+    frames = iter(game)
+    for _ in range(4):
+        next(frames)
+        game.get_content()
+
+    paho.reset_mock()
+    birth = MQTTMessage(topic=b"homeassistant/status")
+    birth.payload = b"online"
+    callbacks["homeassistant/status"](paho, None, birth)
+    published = {call.args[0]: call.args[1] for call in paho.publish.call_args_list}
+    for slug, (_, value) in controls.items():
+        config = configs[f"number.mtrxpi_snake_{slug}"]
+        assert loads(published[config["state_topic"]]) == value
+
+    for slug, count in counters.items():
+        config = configs[f"sensor.mtrxpi_snake_{slug}"]
+        assert config["unique_id"] == f"mtrxpi_snake_{slug}"
+        assert published[config["state_topic"]] == count
 
 
 def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
@@ -144,7 +217,11 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
 def test_retained_commands_restore_scaled_state_without_feedback(
     mqtt_client: MqttClient,
 ) -> None:
-    """A saved percentage wins over defaults and is never divided a second time."""
+    """Apply a saved percentage exactly once and report the effective value.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     rain = next(item for item in contents if item.id == "raining-grid")
     setting = rain.settings["rain_chance"]
@@ -159,7 +236,12 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         for call in paho.publish.call_args_list
         if call.args[0].endswith("/state")
     }
-    assert len(initial_states) == 40
+    assert initial_states.keys() == {
+        control.state_topic
+        for content in contents
+        for control in content.settings.values()
+        if control.state_topic
+    }
     assert initial_states[setting.state_topic] == 25
     assert initial_states[rain.settings["plant_growth_chance"].state_topic] == 1
     assert initial_states[

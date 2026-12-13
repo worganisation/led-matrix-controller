@@ -92,8 +92,6 @@ def main() -> None:
         ),
     )
     matrix.register_content(*library)
-    snake = next(item for item in library if isinstance(item, Snake))
-    snake.attach(mqtt_client)
     preview = next(item for item in library if isinstance(item, CurrentPrint))
     progress = next(item for item in library if isinstance(item, PrintProgress))
     preview.attach(
