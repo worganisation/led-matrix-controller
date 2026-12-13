@@ -59,6 +59,14 @@ Literally just a clock.
 | `x_pos` | X position of the content |
 | `y_pos` | Y position of the content |
 
+### Audio visualiser
+
+Select **Spectrum** (the default) or **Bass Jelly** with `select.mtrxpi_audio_visualiser_style` in Home Assistant. The retained MQTT command on `/mtrxpi/audio-visualiser/parameter/style` is the JSON string `"spectrum"` or `"bass_jelly"`. Both styles use the same `audio-visualiser` queue entry. The clock can draw over the animation, and higher-priority alerts interrupt playback until the display is available again.
+
+Bass Jelly uses the microphone or aux input. A kick contracts the bells and lifts the jellyfish. Sustained bass widens their glow, midrange gives the tentacles more movement and treble lights up individual bubbles. In silence they drift. Spectrum uses its own colour, frequency and position controls.
+
+The audio processor reads `chunk_size` samples per update for both styles. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk and Bass Jelly applies a rolling 40 ms Hann window every 10 ms for 25 Hz frequency spacing. The processor writes one normalised FFT to the shared frame buffer per read.
+
 ### Raining Grid
 
 A cellular automata that simulates the current rainfall. My Home Assistant instance sends messages to the Pi via MQTT to update the rain chance parameter.

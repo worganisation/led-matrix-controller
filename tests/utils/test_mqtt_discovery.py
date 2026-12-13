@@ -45,7 +45,11 @@ def mqtt_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[MqttClient]:
 
 
 def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -> None:
-    """Successful reconnects and HA births republish configurations and actual state."""
+    """Republish configurations and actual state on reconnect and HA birth.
+
+    Args:
+        mqtt_client: Disconnected client with recorded Paho calls.
+    """
     paho = cast("Mock", mqtt_client._client)
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     register_discovery(mqtt_client, contents)
@@ -56,7 +60,7 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
     mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
     first_configs = paho.publish.call_args_list.copy()
-    assert len(first_configs) == 82
+    assert len(first_configs) == 84
     assert all(
         (call.args[0].endswith("/config") or call.args[0].endswith("/state"))
         and call.kwargs["retain"]
@@ -83,7 +87,11 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
 
 def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
-    """Settings keep their IDs, bounds, enum choices and JSON command encoding."""
+    """Check control IDs, bounds, enum choices and JSON command encoding.
+
+    Args:
+        mqtt_client: Disconnected client with recorded Paho calls.
+    """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     register_discovery(mqtt_client, contents)
     mqtt_client._on_connect(
@@ -131,6 +139,9 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     sorter = configs["mtrxpi_sorter_algorithm"]
     assert "Bubblesort" in sorter["options"]
     assert sorter["command_template"] == "{{ slugify(value) | tojson }}"
+    style = configs["mtrxpi_audio_visualiser_style"]
+    assert style["default_entity_id"] == "select.mtrxpi_audio_visualiser_style"
+    assert style["options"] == ["Spectrum", "Bass Jelly"]
     switch = configs["mtrxpi_sorter_randomize_algorithm"]
     assert switch["payload_on"] == switch["state_on"] == "true"
     assert switch["payload_off"] == switch["state_off"] == "false"
@@ -144,7 +155,11 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
 def test_retained_commands_restore_scaled_state_without_feedback(
     mqtt_client: MqttClient,
 ) -> None:
-    """A saved percentage wins over defaults and is never divided a second time."""
+    """Restore saved percentages in the control's units without duplicate scaling.
+
+    Args:
+        mqtt_client: Disconnected client with recorded Paho calls.
+    """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     rain = next(item for item in contents if item.id == "raining-grid")
     setting = rain.settings["rain_chance"]
@@ -159,7 +174,7 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         for call in paho.publish.call_args_list
         if call.args[0].endswith("/state")
     }
-    assert len(initial_states) == 40
+    assert len(initial_states) == 41
     assert initial_states[setting.state_topic] == 25
     assert initial_states[rain.settings["plant_growth_chance"].state_topic] == 1
     assert initial_states[
