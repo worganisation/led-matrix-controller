@@ -100,10 +100,8 @@ def main() -> None:
         progress.update_progress,
     )
 
-    register_discovery(
-        mqtt_client,
-        (content for content in library if isinstance(content, DynamicContent)),
-    )
+    dynamic_content = (item for item in library if isinstance(item, DynamicContent))
+    register_discovery(mqtt_client, (matrix, *dynamic_content))
 
     mqtt_client.loop_forever()
 

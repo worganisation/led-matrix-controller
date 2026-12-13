@@ -33,7 +33,7 @@ CURRENT_CONTENT_TOPIC: Final = f"{_CONTENT_TOPIC_PREFIX}/matrix/current-content"
 COMBO_CONTENT_TOPIC: Final = (
     f"{_CONTENT_TOPIC_PREFIX}/{COMBO_CONTENT_ID}/parameter/content"
 )
-MAX_MAGNITUDE_TOPIC: Final = f"/{const.HOSTNAME}/audio-processor/max-magnitude"
+MAX_MAGNITUDE_TOPIC: Final = const.AUDIO_MAX_MAGNITUDE_TOPIC
 MIN_MAGNITUDE_ABSOLUTE_STEP: Final = 1e-6
 MAX_SAMPLE_RATE: Final = 100000
 TELEMETRY_INTERVAL: Final = 1.0
