@@ -94,7 +94,7 @@ class _RaveControl(ParameterSetting[S]):
         """
         with self.instance.rave_lock:
             previous = self.value
-            super().on_message(raw_payload)
+            ParameterSetting.on_message(self, raw_payload)
 
             if live_edit and self.value != previous:
                 # A concurrent shuffle may have retained its snapshot after this edit arrived.
