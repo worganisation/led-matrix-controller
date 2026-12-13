@@ -159,6 +159,7 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
         "Disco Toast",
         "The Watcher",
         "Neon Drive",
+        "London Drive",
         "Prism Bloom",
         "Kaiju Clash",
         "Rave",

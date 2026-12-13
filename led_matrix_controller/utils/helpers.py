@@ -129,6 +129,7 @@ class AudioStyle(StrEnum):
     DISCO_TOAST = auto()
     THE_WATCHER = auto()
     NEON_DRIVE = auto()
+    LONDON_DRIVE = auto()
     PRISM_BLOOM = auto()
     KAIJU_CLASH = auto()
     RAVE = auto()
