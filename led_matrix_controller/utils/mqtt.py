@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, TypeVar
 
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
+from paho.mqtt.subscribeoptions import SubscribeOptions
 from utils import const
 from wg_utilities.loggers import get_streaming_logger
 
@@ -64,7 +65,7 @@ class MqttClient(metaclass=Singleton):
         self._client.on_subscribe = self._on_subscribe
 
         self._retain = retain
-        self._topics: dict[str, int] = {}
+        self._topics: dict[str, SubscribeOptions] = {}
         self._connect_callbacks: list[Callable[[], None]] = []
 
         self._connection_failures = 0
@@ -80,11 +81,20 @@ class MqttClient(metaclass=Singleton):
     def _on_connect(
         self,
         client: mqtt.Client,
-        userdata: Any,
+        userdata: object,
         flags: mqtt.ConnectFlags,
         rc: ReasonCode,
         properties: Properties | None,
     ) -> None:
+        """Restore subscriptions and announce state after a broker connection.
+
+        Args:
+            client: Connected Paho client.
+            userdata: Application data supplied to Paho.
+            flags: Session flags from the broker.
+            rc: Connection result.
+            properties: MQTT connection properties.
+        """
         _ = userdata, flags, properties
         LOGGER.info("Connected with result code: %s", rc)
         self._connection_failures = 0
@@ -95,8 +105,8 @@ class MqttClient(metaclass=Singleton):
         if rc.is_failure:
             return
 
-        for topic, qos in tuple(self._topics.items()):
-            client.subscribe(topic, qos)
+        for topic, options in tuple(self._topics.items()):
+            client.subscribe(topic, options=options)
 
         if self._topics:
             LOGGER.info("Restored %d MQTT subscriptions", len(self._topics))
@@ -159,6 +169,8 @@ class MqttClient(metaclass=Singleton):
         callback: Callable[[T], None],
         *,
         qos: int = 0,
+        no_local: bool = False,
+        retained_callback: Callable[[T], None] | None = None,
     ) -> None:
         """Subscribe a callback to JSON messages.
 
@@ -166,6 +178,8 @@ class MqttClient(metaclass=Singleton):
             topic: MQTT filter to subscribe.
             callback: Consumer of decoded JSON.
             qos: Requested subscription quality of service.
+            no_local: Exclude this client's own publications.
+            retained_callback: Handler for a saved value replayed on subscription.
         """
 
         def _cb(_: mqtt.Client, __: object, msg: mqtt.MQTTMessage) -> None:
@@ -193,9 +207,12 @@ class MqttClient(metaclass=Singleton):
                 LOGGER.exception("Failed to decode JSON on %s", msg.topic)
                 return
 
-            callback(payload)
+            if msg.retain and retained_callback is not None:
+                retained_callback(payload)
+            else:
+                callback(payload)
 
-        self._register_topic_callback(topic, _cb, qos)
+        self._register_topic_callback(topic, _cb, qos, no_local=no_local)
 
     def add_text_topic_callback(
         self,
@@ -220,17 +237,21 @@ class MqttClient(metaclass=Singleton):
         topic: str,
         callback: Callable[[mqtt.Client, object, mqtt.MQTTMessage], None],
         qos: int = 0,
+        *,
+        no_local: bool = False,
     ) -> None:
-        """Subscribe at the same delivery level on initial connect and reconnect.
+        """Preserve delivery and echo options across broker connections.
 
         Args:
             topic: Broker topic filter.
             callback: Paho callback for matching publications.
             qos: Requested subscription quality of service.
+            no_local: Exclude this client's own publications.
         """
-        self._topics[topic] = qos
+        options = SubscribeOptions(qos=qos, noLocal=no_local)
+        self._topics[topic] = options
         self._client.message_callback_add(topic, callback)
-        self._client.subscribe(topic, qos)
+        self._client.subscribe(topic, options=options)
         LOGGER.info("Added callback `%s` for topic: %s", callback.__qualname__, topic)
 
     def loop_forever(self) -> None:

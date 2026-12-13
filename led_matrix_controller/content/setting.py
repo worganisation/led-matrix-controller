@@ -178,6 +178,14 @@ class Setting(Generic[S]):
 
         self.matrix.publish_attributes()
 
+    def subscribe(self, client: MqttClient) -> None:
+        """Listen for commands on the setting's MQTT topic.
+
+        Args:
+            client: Controller connection used for command delivery.
+        """
+        client.add_topic_callback(self.mqtt_topic, self.on_message)
+
     def on_message(self, raw_payload: S) -> None:  # ruff:ignore[complex-structure]
         """Handle an MQTT message.
 

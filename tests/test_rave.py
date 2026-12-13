@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from json import loads
+from threading import Event
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
@@ -116,6 +118,100 @@ def test_recall_edit_and_replay(
     assert all(
         call.args[0].endswith("/state") for call in mqtt_client.publish.call_args_list
     )
+
+
+def test_custom_reports_the_actual_mix(
+    visualiser: AudioVisualiser,
+    mqtt_client: Mock,
+) -> None:
+    """Keep Custom as an indicator for both named and hand-edited shows.
+
+    Args:
+        visualiser: Rave controls connected to discovery.
+        mqtt_client: Recorder for published state.
+    """
+    preset = visualiser.settings["rave_preset"]
+    for expected in (Preset.PRINTWORKS, Preset.CUSTOM):
+        if expected is Preset.CUSTOM:
+            visualiser.settings["rave_stage"].on_message("eclipse")
+
+        before = visualiser._look()
+        preset.on_message("custom")
+        assert visualiser._rave.look == visualiser._look() == before
+        assert visualiser.rave_preset is before.preset is expected
+        topic, payload = mqtt_client.publish.call_args.args
+        assert topic == preset.state_topic
+        assert loads(payload) == expected
+
+
+def test_manual_edit_during_shuffle(
+    visualiser: AudioVisualiser,
+    mqtt_client: Mock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Apply a live edit arriving between the first and last retained show parts.
+
+    Args:
+        visualiser: Active Rave visualiser with a timed shuffle.
+        mqtt_client: Transport recording retained commands and states.
+        monkeypatch: Select a show that changes every part.
+    """
+    settings = visualiser.settings
+    show = PRESETS[Preset.THE_RITUAL]
+    monkeypatch.setattr("content.audio_scenes.rave.looks.choice", Mock(return_value=show))
+    settings["rave_shuffle"].on_message("timed")
+    visualiser._advance_scene(AudioStyle.RAVE, np.zeros(883), 25, 181)
+    palette = settings["rave_palette"]
+    palette.subscribe(mqtt_client)
+    edit: Callable[[str], None] = mqtt_client.add_topic_callback.call_args.args[1]
+    assert mqtt_client.add_topic_callback.call_args.kwargs["no_local"]
+
+    arrived = Event()
+    recalling = Event()
+    retained: dict[str, str] = {}
+
+    def publish(topic: str, payload: str, **options: object) -> None:
+        """Pause recall after the venue until the external palette command arrives.
+
+        Args:
+            topic: Setting command or state topic.
+            payload: JSON-encoded value.
+            **options: Publish flags including retention.
+        """
+        if options.get("retain"):
+            retained[topic] = loads(payload)
+
+        if topic == settings["rave_venue"].mqtt_topic:
+            recalling.set()
+            assert arrived.wait(2)
+
+    def edit_palette() -> None:
+        """Deliver the manual command while the renderer is publishing the venue."""
+        assert recalling.wait(2)
+        retained[palette.mqtt_topic] = "inferno"
+        arrived.set()
+        edit("inferno")
+
+    mqtt_client.publish.side_effect = publish
+    kick = np.zeros(883)
+    kick[3] = 1
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        command = pool.submit(edit_palette)
+        visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+        command.result(timeout=2)
+
+    expected = show._replace(palette=Palette.INFERNO)
+    assert visualiser._rave.look == visualiser._look() == expected
+    assert visualiser.rave_preset is expected.preset is Preset.CUSTOM
+    assert retained[f"{settings['rave_preset'].mqtt_topic}/state"] == Preset.CUSTOM
+
+    for part, value in expected._asdict().items():
+        setting = settings[f"rave_{part}"]
+        assert (
+            retained[setting.mqtt_topic]
+            == retained[f"{setting.mqtt_topic}/state"]
+            == value
+        )
 
 
 @pytest.mark.parametrize("preset", list(PRESETS))
