@@ -80,6 +80,21 @@ class Clock(DynamicContent):
         repr=False,
     )
 
+    independent_brightness: Annotated[
+        bool,
+        ParameterSetting(icon="mdi:brightness-percent"),
+    ] = False
+
+    brightness: Annotated[
+        int,
+        ParameterSetting(
+            minimum=1,
+            maximum=100,
+            icon="mdi:brightness-percent",
+            unit_of_measurement="%",
+        ),
+    ] = 50
+
     scale: Annotated[
         int,
         ParameterSetting(
