@@ -500,6 +500,62 @@ def test_dance_steps_follow_attacks(processor_module: ModuleType) -> None:
     assert motion.swing < -0.8
 
 
+def test_alien_grooviness_changes_live_steps(
+    frames: helpers.AudioFrameBuffer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Turn up the dance during playback and check both partners jump and land.
+
+    Args:
+        frames: Isolated audio transport for the bass pulses.
+        monkeypatch: Isolate the content registry and control the playback clock.
+    """
+    monkeypatch.setattr("content.base._CONTENT_STORE", {})
+    clock = Mock()
+    clock.monotonic.return_value = 100.0
+    monkeypatch.setattr("content.audio_visualiser.monotonic", clock.monotonic)
+    monkeypatch.setattr(helpers, "time", clock)
+
+    visualiser = AudioVisualiser(style=AudioStyle.DANCING_ALIENS)
+    control = visualiser.settings["alien_grooviness"]
+    control.matrix = Mock()
+
+    silence = np.zeros(883)
+    kick = silence.copy()
+    kick[3] = 1
+
+    with closing(iter(visualiser)) as animation:
+        next(animation)
+        shoulders = []
+        for level in (0, 50, 100):
+            control.on_message(level)
+            for _ in range(4):
+                clock.monotonic.return_value += 0.4
+                frames.write(silence, 1764, 44100)
+                next(animation)
+
+                clock.monotonic.return_value += 0.06
+                frames.write(kick, 1764, 44100)
+                next(animation)
+
+            pixels = visualiser.get_content()[:, :, :3]
+            collars = np.all(pixels == (255, 234, 88), axis=-1)
+            shoulders.append(np.nonzero(collars)[0].min())
+
+        assert shoulders[0] > shoulders[1] > shoulders[2]
+        assert visualiser._motion.beat == 12
+
+        clock.monotonic.return_value += 1
+        frames.write(silence, 1764, 44100)
+        next(animation)
+        landed = visualiser.get_content()[:, :, :3]
+
+        for colour in ((147, 250, 69), (255, 131, 222)):
+            airborne = np.nonzero(np.all(pixels == colour, axis=-1))[0]
+            grounded = np.nonzero(np.all(landed == colour, axis=-1))[0]
+            assert grounded.max() - airborne.max() >= 6
+
+
 def test_style_switch_on_running_stream(
     processor_module: ModuleType,
     frames: helpers.AudioFrameBuffer,
@@ -621,6 +677,7 @@ def test_missed_read_holds_briefly_then_expires(
     [
         AudioStyle.BASS_JELLY,
         AudioStyle.DANCING_PENGUINS,
+        AudioStyle.DANCING_ALIENS,
         AudioStyle.LONDON_DRIVE,
         AudioStyle.RAVE,
     ],

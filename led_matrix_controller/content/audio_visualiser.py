@@ -19,6 +19,7 @@ from wg_utilities.loggers import get_streaming_logger
 
 from .audio_motion import AudioMotion
 from .audio_scenes import render_scene
+from .audio_scenes.dancers import DEFAULT_GROOVINESS
 from .audio_scenes.rave.looks import (
     PRESETS,
     PRINTWORKS,
@@ -67,6 +68,17 @@ class AudioVisualiser(DynamicContent):
     _scene_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
     _rave: Rave = field(init=False, repr=False)
     _track: TrackStatus | None = field(default=None, init=False, repr=False)
+
+    alien_grooviness: Annotated[
+        int,
+        ParameterSetting(
+            minimum=0,
+            maximum=100,
+            unit_of_measurement="%",
+            display_mode="slider",
+            icon="mdi:alien",
+        ),
+    ] = DEFAULT_GROOVINESS
 
     rave_preset: Annotated[
         Preset,
@@ -423,7 +435,12 @@ class AudioVisualiser(DynamicContent):
                         now - previous,
                     )
                     if now - last_draw >= 1 / 40:
-                        self._scene_frame = render_scene(style, self._motion, self._rave)
+                        self._scene_frame = render_scene(
+                            style,
+                            self._motion,
+                            self._rave,
+                            alien_grooviness=self.alien_grooviness,
+                        )
                         last_draw = now
                 else:
                     self._scene_frame = None
