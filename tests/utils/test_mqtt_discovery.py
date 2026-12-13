@@ -45,10 +45,10 @@ def mqtt_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[MqttClient]:
 
 
 def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -> None:
-    """Republish configurations and actual state on reconnect and HA birth.
+    """Verify that reconnects and HA births republish configs and current state.
 
     Args:
-        mqtt_client: Disconnected client with recorded Paho calls.
+        mqtt_client: Controller connected to a mocked broker.
     """
     paho = cast("Mock", mqtt_client._client)
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
@@ -60,14 +60,21 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
     mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
     first_configs = paho.publish.call_args_list.copy()
-    assert len(first_configs) == 84
-    assert all(
-        (call.args[0].endswith("/config") or call.args[0].endswith("/state"))
-        and call.kwargs["retain"]
-        and call.kwargs["qos"] == 1
+    configs = {
+        call.args[0]: loads(call.args[1])
         for call in first_configs
+        if call.args[0].endswith("/config")
+    }
+    expected_states = {
+        payload["state_topic"]
+        for topic, payload in configs.items()
+        if topic.split("/")[1] in {"number", "select", "switch", "text", "sensor"}
+    }
+    assert {call.args[0] for call in first_configs} == configs.keys() | expected_states
+    assert len(first_configs) == len(configs) + len(expected_states)
+    assert all(
+        call.kwargs["retain"] and call.kwargs["qos"] == 1 for call in first_configs
     )
-    assert len({call.args[0] for call in first_configs}) == len(first_configs)
 
     callback = paho.message_callback_add.call_args.args[1]
     paho.reset_mock()
@@ -155,10 +162,10 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
 def test_retained_commands_restore_scaled_state_without_feedback(
     mqtt_client: MqttClient,
 ) -> None:
-    """Restore saved percentages in the control's units without duplicate scaling.
+    """Apply a saved percentage exactly once and report the effective value.
 
     Args:
-        mqtt_client: Disconnected client with recorded Paho calls.
+        mqtt_client: Controller connected to a mocked broker.
     """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     rain = next(item for item in contents if item.id == "raining-grid")
@@ -174,7 +181,12 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         for call in paho.publish.call_args_list
         if call.args[0].endswith("/state")
     }
-    assert len(initial_states) == 41
+    assert initial_states.keys() == {
+        control.state_topic
+        for content in contents
+        for control in content.settings.values()
+        if control.state_topic
+    }
     assert initial_states[setting.state_topic] == 25
     assert initial_states[rain.settings["plant_growth_chance"].state_topic] == 1
     assert initial_states[

@@ -59,7 +59,7 @@ def test_maximum_chunk_and_reopen(frames: helpers.AudioFrameBuffer) -> None:
     """The maximum configured chunk fits and survives another reader closing."""
     magnitudes = np.linspace(0, 1, 10001)
     frames.write(magnitudes, 20000, 44100)
-    second = helpers.AudioFrameBuffer()
+    second = helpers.AudioFrameBuffer(reader=True)
     snapshot = np.zeros_like(magnitudes)
     assert second.read(snapshot, 20000, 44100)
     np.testing.assert_array_equal(snapshot, magnitudes)
@@ -195,6 +195,43 @@ def test_worker_reconfigures_on_its_own_thread(
     assert len(set(owner_threads)) == 1
     assert owner_threads[0] != threading.get_ident()
     assert stream.close.call_count == 2
+
+
+def test_refresh_capture_devices(
+    processor_module: ModuleType,
+    frames: helpers.AudioFrameBuffer,
+) -> None:
+    """Recover a missing input without restarting the MQTT worker.
+
+    Args:
+        processor_module: Processor with mocked PortAudio and MQTT.
+        frames: Isolated frame storage.
+    """
+    del frames
+    processor = processor_module.AudioProcessor()
+    processor._on_current_content_message("audio-visualiser")
+    processor_module.pyaudio.paInvalidDevice = -9996
+    unavailable = Mock()
+    unavailable.open.side_effect = OSError(-9996, "Invalid input device")
+    ready = Mock()
+    processor_module.pyaudio.PyAudio.side_effect = [unavailable, ready]
+    stream = ready.open.return_value
+
+    def finish_read() -> int:
+        """Stop capture once the replacement stream is polled.
+
+        Returns:
+            The number of samples currently available.
+        """
+        processor._shutdown.set()
+        return 0
+
+    stream.get_read_available.side_effect = finish_read
+    processor._run_stream()
+
+    unavailable.terminate.assert_called_once()
+    stream.close.assert_called_once()
+    ready.terminate.assert_called_once()
 
 
 def test_worker_failure_requests_service_restart(

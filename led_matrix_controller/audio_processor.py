@@ -7,6 +7,7 @@ import os
 import signal
 import threading
 import time
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -160,8 +161,12 @@ class AudioProcessor:
             os.kill(os.getpid(), signal.SIGTERM)
 
     def _run_stream(self) -> None:
-        """Own the capture device and publish one transform per complete read."""
-        audio = pyaudio.PyAudio()
+        """Refresh capture devices on activation and publish each complete transform.
+
+        Raises:
+            OSError: Audio capture fails outside transient device discovery.
+        """
+        capture = ExitStack()
         stream: pyaudio.Stream | None = None
         stream_config: tuple[int, int] | None = None
         analysis_style: AudioStyle | None = None
@@ -174,23 +179,34 @@ class AudioProcessor:
                     style = self.style
 
                 if not active or config != stream_config:
-                    if stream is not None:
-                        stream.close()
-                        stream = None
-                        stream_config = None
+                    capture.close()
+                    stream = None
+                    stream_config = None
 
                     if not active:
                         self._shutdown.wait(0.05)
                         continue
 
                     chunk_size, sample_rate = config
-                    stream = audio.open(
-                        format=pyaudio.paInt16,
-                        channels=1,
-                        rate=sample_rate,
-                        input=True,
-                        frames_per_buffer=chunk_size,
-                    )
+                    audio = pyaudio.PyAudio()
+                    capture.callback(audio.terminate)
+                    try:
+                        stream = audio.open(
+                            format=pyaudio.paInt16,
+                            channels=1,
+                            rate=sample_rate,
+                            input=True,
+                            frames_per_buffer=chunk_size,
+                        )
+                    except OSError as exc:
+                        if exc.errno != pyaudio.paInvalidDevice:
+                            raise
+
+                        LOGGER.warning("Capture input unavailable, refreshing devices")
+                        self._shutdown.wait(1)
+                        continue
+
+                    capture.callback(stream.close)
                     stream_config = config
                     analysis_style = None
                     LOGGER.info("Audio stream configured: %s samples at %s Hz", *config)
@@ -217,9 +233,7 @@ class AudioProcessor:
                     sample_rate,
                 )
         finally:
-            if stream is not None:
-                stream.close()
-            audio.terminate()
+            capture.close()
             frames.close()
 
     def _on_style_message(self, value: object) -> None:
