@@ -98,10 +98,19 @@ Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mt
 The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. Choose **None** for an empty floor. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
 
 - **Auto** lighting follows the music's energy within the current show. It reassesses the rig on every fourth detected kick and returns to Hypnotic in quiet passages.
-- **Shuffle** (`switch.mtrxpi_audio_visualiser_rave_shuffle`) changes to a different named show on the first kick after three minutes of active Rave playback. Interruptions pause the timer. Choosing a show or editing a component starts the interval again.
+- **Shuffle mode** (`select.mtrxpi_audio_visualiser_rave_shuffle`) chooses when to switch to a different named show. Changes land on the first detected kick after the cue. Choosing a preset or editing a part cancels a pending change. Selecting Auto lighting keeps it active across shuffles.
 - **Minimum brightness** (`number.mtrxpi_audio_visualiser_rave_minimum_brightness`) sets the idle light level. The default is 20% so the crowd stays faintly visible. **Beat intensity** (`number.mtrxpi_audio_visualiser_rave_beat_intensity`) controls how strongly the lights and crowd respond. It defaults to 100%. Both sliders run from 0 to 100 and keep their values across presets. The matrix brightness remains independent.
 
-For MQTT, publish a **non-retained** JSON string such as `"the_ritual"` or `"random"` to `/mtrxpi/audio-visualiser/parameter/rave-preset`. The controller retains the individual choices so reconnecting restores the same composition. Send direct edits as retained JSON to the same topic prefix with the control name in kebab case, for example `"laser_tunnel"` on `/mtrxpi/audio-visualiser/parameter/rave-lighting`, `true` on `/mtrxpi/audio-visualiser/parameter/rave-shuffle` or `15` on `/mtrxpi/audio-visualiser/parameter/rave-minimum-brightness`. Read each effective value on the corresponding `/state` topic.
+| Shuffle mode | MQTT value | Cue |
+| --- | --- | --- |
+| Off | `"off"` | Keep the chosen show. |
+| Timed | `"timed"` | Three minutes of active Rave playback. Interruptions pause the timer. |
+| Track Change | `"track_change"` | A different track ID. The first report sets the starting point. |
+| Auto | `"auto"` | Track changes while metadata is available, otherwise three minutes of active playback. |
+
+The Home Assistant Rave track automation publishes a retained JSON object on `/mtrxpi/audio-visualiser/track`. It contains `track`, the SHA-256 fingerprint of the playing Topaz media ID or `null`, and `expires`, a Unix timestamp in seconds. It refreshes every minute during playback and expires after 90 seconds. Pausing and resuming the same song doesn't cue a change. A continuous DJ mix with one track ID counts as one song. Choose Timed for regular changes during a mix.
+
+For MQTT, publish a **non-retained** JSON string such as `"the_ritual"` or `"random"` to `/mtrxpi/audio-visualiser/parameter/rave-preset`. The controller retains the individual choices so reconnecting restores the same composition. Send direct edits as retained JSON to the same topic prefix with the control name in kebab case, for example `"laser_tunnel"` on `/mtrxpi/audio-visualiser/parameter/rave-lighting`, `"auto"` on `/mtrxpi/audio-visualiser/parameter/rave-shuffle` or `15` on `/mtrxpi/audio-visualiser/parameter/rave-minimum-brightness`. Boolean shuffle commands select Timed for `true` and Off for `false`. Read each effective value on the corresponding `/state` topic.
 
 ### Raining Grid
 

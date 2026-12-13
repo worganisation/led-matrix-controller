@@ -79,6 +79,30 @@ class Preset(StrEnum):
     CUSTOM = auto()
 
 
+class ShuffleMode(StrEnum):
+    """Choose what cues a new show on the next kick."""
+
+    OFF = auto()
+    TIMED = auto()
+    TRACK_CHANGE = auto()
+    AUTO = auto()
+
+    @classmethod
+    def _missing_(cls, value: object) -> ShuffleMode | None:
+        """Interpret retained MQTT switch commands on the shuffle topic.
+
+        Args:
+            value: Decoded MQTT command outside the named modes.
+
+        Returns:
+            The matching mode for a boolean or None for an invalid command.
+        """
+        if isinstance(value, bool):
+            return cls.TIMED if value else cls.OFF
+
+        return None
+
+
 class Look(NamedTuple):
     """One coherent snapshot of the five independent controls."""
 
@@ -95,7 +119,11 @@ class Look(NamedTuple):
         Returns:
             Matching show or Custom.
         """
-        return next((key for key, look in PRESETS.items() if self == look), Preset.CUSTOM)
+        for key, look in PRESETS.items():
+            if self == look or self == look._replace(lighting=Lighting.AUTO):
+                return key
+
+        return Preset.CUSTOM
 
 
 PRINTWORKS: Final = Look(
@@ -184,8 +212,52 @@ class Rave:
     minimum: int = 20
     intensity: int = 100
     played: float = 0
+    last_track: str | None = None
+    keep_auto_lighting: bool = False
     energy: float = 0
     automatic: Lighting = Lighting.HYPNOTIC
+
+    def reset_shuffle(self, track: str | None) -> None:
+        """Start from the user's lighting choice and cancel any pending change.
+
+        Args:
+            track: Current playback fingerprint, if available.
+        """
+        self.played = 0
+        self.last_track = track
+        self.keep_auto_lighting = self.look.lighting is Lighting.AUTO
+
+    def _shuffle_due(
+        self,
+        mode: ShuffleMode,
+        track: str | None,
+        dt: float,
+    ) -> bool:
+        """Measure elapsed playback or compare the latest song with the current show.
+
+        Args:
+            mode: Selected shuffle trigger.
+            track: Fresh fingerprint of the playing song, if known.
+            dt: Seconds of active Rave playback.
+
+        Returns:
+            Whether the next kick should change shows.
+        """
+        if mode is ShuffleMode.OFF:
+            return False
+
+        if mode is not ShuffleMode.TIMED and track is not None:
+            self.played = 0
+            if self.last_track is None:
+                self.last_track = track
+
+            return track != self.last_track
+
+        if mode is ShuffleMode.TRACK_CHANGE:
+            return False
+
+        self.played += dt
+        return self.played >= _SHUFFLE_SECONDS
 
     def advance(
         self,
@@ -193,18 +265,20 @@ class Rave:
         dt: float,
         *,
         kick: bool,
-        shuffle: bool,
-    ) -> Preset | None:
+        shuffle: ShuffleMode,
+        track: str | None,
+    ) -> Look | None:
         """Follow the mix and change shows only on a fresh kick.
 
         Args:
             motion: Current band envelopes.
             dt: Seconds of active Rave playback.
             kick: Whether this tick detected a new kick.
-            shuffle: Whether to rotate through named shows.
+            shuffle: Selected trigger for rotating through named shows.
+            track: Fresh fingerprint of the playing song, if known.
 
         Returns:
-            A different named preset when a shuffle is due.
+            A different curated show, keeping Auto lighting when selected.
         """
         target = 0.47 * motion.bass + 0.36 * motion.mids + 0.17 * motion.treble
         self.energy += (target - self.energy) * (1 - exp(-dt / 0.7))
@@ -218,12 +292,14 @@ class Rave:
             else:
                 self.automatic = Lighting.INDUSTRIAL
 
-        if shuffle:
-            self.played += dt
-            if kick and self.played >= _SHUFFLE_SECONDS:
-                self.played = 0
-                return choice([
-                    preset for preset, look in PRESETS.items() if look != self.look
-                ])
+        if not self._shuffle_due(shuffle, track, dt) or not kick:
+            return None
 
-        return None
+        self.played = 0
+        self.last_track = track
+        current = self.look.preset
+        look = choice([look for key, look in PRESETS.items() if key != current])
+        if self.keep_auto_lighting:
+            return look._replace(lighting=Lighting.AUTO)
+
+        return look

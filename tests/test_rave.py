@@ -18,6 +18,7 @@ from content.audio_scenes.rave.looks import (
     Palette,
     Preset,
     Rave,
+    ShuffleMode,
     Stage,
     Venue,
 )
@@ -131,13 +132,44 @@ def test_random_recall(visualiser: AudioVisualiser) -> None:
         assert visualiser.rave_preset == visualiser._look().preset
 
 
+def test_shuffle_commands(visualiser: AudioVisualiser, mqtt_client: Mock) -> None:
+    """Round-trip selector commands and retained switch values through discovery.
+
+    Args:
+        visualiser: Mixer with the registered setting.
+        mqtt_client: Recorder for retained discovery and state messages.
+    """
+    announce: Callable[[], None] = mqtt_client.add_connect_callback.call_args.args[0]
+    announce()
+    setting = visualiser.settings["rave_shuffle"]
+    topic = "homeassistant/select/mtrxpi_audio_visualiser_rave_shuffle/config"
+    config = next(
+        loads(call.args[1])
+        for call in mqtt_client.publish.call_args_list
+        if call.args[0] == topic
+    )
+    assert config["options"] == ["Off", "Timed", "Track Change", "Auto"]
+    assert config["command_topic"] == setting.mqtt_topic
+
+    for command, mode in (
+        (True, ShuffleMode.TIMED),
+        (False, ShuffleMode.OFF),
+        *((mode.value, mode) for mode in ShuffleMode),
+    ):
+        setting.on_message(command)
+        assert visualiser.rave_shuffle is mode
+        state_topic, payload = mqtt_client.publish.call_args.args
+        assert state_topic == config["state_topic"]
+        assert loads(payload) == mode.value
+
+
 def test_shuffle_waits_for_an_active_kick(visualiser: AudioVisualiser) -> None:
     """Shuffle counts only active playback and waits for music after the deadline.
 
     Args:
         visualiser: Mixer receiving synthetic FFT frames.
     """
-    visualiser.settings["rave_shuffle"].on_message(raw_payload=True)
+    visualiser.settings["rave_shuffle"].on_message("timed")
     quiet = np.zeros(883)
     kick = quiet.copy()
     kick[3] = 1
@@ -154,16 +186,146 @@ def test_shuffle_waits_for_an_active_kick(visualiser: AudioVisualiser) -> None:
     assert visualiser._rave.played == 0
 
 
+@pytest.mark.parametrize("mode", [ShuffleMode.TRACK_CHANGE, ShuffleMode.AUTO])
+def test_track_change_on_first_kick(
+    visualiser: AudioVisualiser,
+    mode: ShuffleMode,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ignore duplicate reports and pauses, then switch once on the next song's kick.
+
+    Args:
+        visualiser: Mixer receiving synthetic bass transients.
+        mode: Track-aware shuffle setting.
+        monkeypatch: Freeze the clock for deterministic expiry.
+    """
+    monkeypatch.setattr("content.audio_visualiser.time", Mock(return_value=100))
+    visualiser.settings["rave_shuffle"].on_message(mode)
+    visualiser.settings["rave_lighting"].on_message("auto")
+    quiet = np.zeros(883)
+    kick = quiet.copy()
+    kick[3] = 1
+
+    for track in ("a" * 64, None, "a" * 64):
+        visualiser.receive_track({"track": track, "expires": 190})
+        visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 1)
+        visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+        assert visualiser.rave_preset is Preset.PRINTWORKS
+
+    visualiser.receive_track({"track": "b" * 64, "expires": 190})
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 1)
+    assert visualiser.rave_preset is Preset.PRINTWORKS
+
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    new_show = visualiser.rave_preset
+    assert new_show in PRESETS
+    assert new_show is not Preset.PRINTWORKS
+    assert visualiser._look() == PRESETS[new_show]._replace(lighting=Lighting.AUTO)
+
+    visualiser.receive_track({"track": "b" * 64, "expires": 250})
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 181)
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    assert visualiser.rave_preset is new_show
+
+
+def test_auto_falls_back_only_while_metadata_is_missing(
+    visualiser: AudioVisualiser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Expire lost playback reports and return to track timing when they resume.
+
+    Args:
+        visualiser: Mixer receiving synthetic FFT frames.
+        monkeypatch: Move past the last renewal without real delays.
+    """
+    clock = Mock(return_value=100)
+    monkeypatch.setattr("content.audio_visualiser.time", clock)
+    visualiser.settings["rave_shuffle"].on_message("auto")
+    visualiser.receive_track({"track": "a" * 64, "expires": 190})
+    quiet = np.zeros(883)
+    kick = quiet.copy()
+    kick[3] = 1
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 1)
+
+    clock.return_value = 191
+    visualiser.receive_track({"track": "invalid", "expires": 290})
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 179)
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    assert visualiser.rave_preset is Preset.PRINTWORKS
+
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 1)
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    show = visualiser.rave_preset
+    assert show is not Preset.PRINTWORKS
+
+    visualiser.receive_track({"track": "b" * 64, "expires": 290})
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 1)
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    assert visualiser.rave_preset is show
+    assert visualiser._rave.played == 0
+
+
+def test_manual_choice_cancels_pending_change(
+    visualiser: AudioVisualiser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep a user-selected preset through a pending cue and missing metadata.
+
+    Args:
+        visualiser: Mixer with the track selector active.
+        monkeypatch: Hold the MQTT expiry clock steady.
+    """
+    monkeypatch.setattr("content.audio_visualiser.time", Mock(return_value=100))
+    visualiser.receive_track({"track": "a" * 64, "expires": 190})
+    visualiser.settings["rave_shuffle"].on_message("track_change")
+    visualiser.receive_track({"track": "b" * 64, "expires": 190})
+    visualiser.settings["rave_preset"].on_message("sub_zero")
+    kick = np.zeros(883)
+    kick[3] = 1
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    assert visualiser.rave_preset is Preset.SUB_ZERO
+
+    visualiser.receive_track({"track": None, "expires": 190})
+    visualiser._advance_scene(AudioStyle.RAVE, np.zeros(883), 25, 181)
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    assert visualiser.rave_preset is Preset.SUB_ZERO
+
+
+def test_shuffled_headliner_uses_auto_for_one_show(
+    visualiser: AudioVisualiser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the next show's choreography when shuffle picks Headliner.
+
+    Args:
+        visualiser: Mixer using each named show's lighting.
+        monkeypatch: Choose a deterministic sequence of shows.
+    """
+    shows = [PRESETS[Preset.HEADLINER], PRESETS[Preset.SUB_ZERO]]
+    monkeypatch.setattr(
+        "content.audio_scenes.rave.looks.choice",
+        Mock(side_effect=shows),
+    )
+    visualiser.settings["rave_shuffle"].on_message("timed")
+    kick = np.zeros(883)
+    kick[3] = 1
+
+    for show in shows:
+        visualiser._advance_scene(AudioStyle.RAVE, np.zeros(883), 25, 181)
+        visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+        assert visualiser._look() == show
+
+
 def test_automatic_follows_energy() -> None:
     """Escalate lighting on a musical phrase and settle to a quiet rig in silence."""
     rave = Rave(PRESETS[Preset.HEADLINER])
     loud = AudioMotion(beat=3, bass=1, mids=0.95, treble=0.92)
-    rave.advance(loud, 2, kick=True, shuffle=False)
+    rave.advance(loud, 2, kick=True, shuffle=ShuffleMode.OFF, track=None)
     rigs = [rave.automatic]
     loud.beat += 1
-    rave.advance(loud, 0.01, kick=True, shuffle=False)
+    rave.advance(loud, 0.01, kick=True, shuffle=ShuffleMode.OFF, track=None)
     rigs.append(rave.automatic)
-    rave.advance(AudioMotion(), 3, kick=False, shuffle=False)
+    rave.advance(AudioMotion(), 3, kick=False, shuffle=ShuffleMode.OFF, track=None)
     rigs.append(rave.automatic)
     assert rigs == [Lighting.HYPNOTIC, Lighting.EUPHORIC, Lighting.HYPNOTIC]
 

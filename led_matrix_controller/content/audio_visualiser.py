@@ -5,12 +5,13 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from json import dumps
-from time import monotonic
+from time import monotonic, time
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final
 
 import numpy as np
 from content.setting import ParameterSetting, TransitionableParameterSetting
 from numpy.typing import NDArray  # ruff:ignore[typing-only-third-party-import]
+from pydantic import BaseModel, Field, ValidationError
 from scipy.fft import rfftfreq
 from utils import const, hex_to_rgba
 from utils.helpers import MAX_AUDIO_CHUNK_SIZE, AudioFrameBuffer, AudioStyle
@@ -27,6 +28,7 @@ from .audio_scenes.rave.looks import (
     Palette,
     Preset,
     Rave,
+    ShuffleMode,
     Stage,
     Venue,
     random_look,
@@ -46,6 +48,13 @@ HEX_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(
 )
 
 
+class TrackStatus(BaseModel):
+    """An expiring playback fingerprint from the amplifier's media player."""
+
+    track: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None
+    expires: Annotated[float, Field(strict=True, allow_inf_nan=False)]
+
+
 @dataclass(kw_only=True, slots=True)
 class AudioVisualiser(DynamicContent):
     """Visualise the audio from an incoming mic/aux feed."""
@@ -57,6 +66,7 @@ class AudioVisualiser(DynamicContent):
     _motion: AudioMotion = field(default_factory=AudioMotion, init=False, repr=False)
     _scene_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
     _rave: Rave = field(init=False, repr=False)
+    _track: TrackStatus | None = field(default=None, init=False, repr=False)
 
     rave_preset: Annotated[
         Preset,
@@ -109,9 +119,9 @@ class AudioVisualiser(DynamicContent):
         ),
     ] = 100
     rave_shuffle: Annotated[
-        bool,
-        ParameterSetting(icon="mdi:shuffle", invoke_settings_callback=True),
-    ] = False
+        ShuffleMode,
+        ParameterSetting(icon="mdi:shuffle", strict=False, invoke_settings_callback=True),
+    ] = ShuffleMode.OFF
 
     low_freq_x: Annotated[
         int,
@@ -255,8 +265,29 @@ class AudioVisualiser(DynamicContent):
             self.rave_beat_intensity,
         )
         self.rave_preset = self._rave.look.preset
+        self._rave.reset_shuffle(None)
         self.update_colormap()
         self.update_frequency_foci()
+
+    def receive_track(self, payload: object) -> None:
+        """Accept playback updates without changing the display or queuing content.
+
+        Args:
+            payload: Decoded MQTT track fingerprint and expiry time.
+        """
+        try:
+            self._track = TrackStatus.model_validate(payload)
+        except ValidationError:
+            LOGGER.warning("Ignoring invalid audio track metadata")
+
+    def _current_track(self) -> str | None:
+        """Read the latest playback report while it is fresh.
+
+        Returns:
+            Track fingerprint or None when the source or feed is unavailable.
+        """
+        status = self._track
+        return status.track if status is not None and status.expires > time() else None
 
     def _look(self) -> Look:
         """Snapshot the independently selected parts of the venue.
@@ -272,6 +303,18 @@ class AudioVisualiser(DynamicContent):
             self.rave_palette,
         )
 
+    def _apply_look(self, look: Look) -> None:
+        """Install a complete show before publishing the changed parts.
+
+        Args:
+            look: Composition selected by the user or the shuffler.
+        """
+        self._rave.look = look
+        self.rave_preset = look.preset
+        for part, value in zip(_RAVE_PARTS, look, strict=True):
+            if self.settings[part].value != value:
+                self.update_setting(part, value)
+
     def _update_rave(self, slug: str) -> None:
         """Recall a complete show or identify a mix from its retained parts.
 
@@ -279,20 +322,15 @@ class AudioVisualiser(DynamicContent):
             slug: Name of the changed Rave control.
         """
         if slug == "rave_preset":
-            self._rave.played = 0
             if self.rave_preset == Preset.CUSTOM:
                 return
 
-            look = (
+            self._apply_look(
                 random_look(self._rave.look)
                 if self.rave_preset == Preset.RANDOM
-                else PRESETS[self.rave_preset]
+                else PRESETS[self.rave_preset],
             )
-            self._rave.look = look
-            self.rave_preset = look.preset
-            for part, value in zip(_RAVE_PARTS, look, strict=True):
-                if self.settings[part].value != value:
-                    self.update_setting(part, value)
+            self._rave.reset_shuffle(self._current_track())
 
         elif slug in _RAVE_PARTS:
             # Recall publishes each constituent command after installing the whole look.
@@ -300,13 +338,13 @@ class AudioVisualiser(DynamicContent):
                 self._rave.look,
                 slug.removeprefix("rave_"),
             ):
-                self._rave.played = 0
                 self._rave.look = self._look()
                 self.rave_preset = self._rave.look.preset
+                self._rave.reset_shuffle(self._current_track())
                 self.settings["rave_preset"].publish_state()
 
         elif slug == "rave_shuffle":
-            self._rave.played = 0
+            self._rave.reset_shuffle(self._current_track())
         else:
             self._rave.minimum = self.rave_minimum_brightness
             self._rave.intensity = self.rave_beat_intensity
@@ -329,14 +367,17 @@ class AudioVisualiser(DynamicContent):
         previous_beat = self._motion.beat
         self._motion.advance(audio, bin_hz, dt)
         if style is AudioStyle.RAVE and (
-            preset := self._rave.advance(
+            look := self._rave.advance(
                 self._motion,
                 dt,
                 kick=previous_beat != self._motion.beat,
                 shuffle=self.rave_shuffle,
+                track=self._current_track(),
             )
         ):
-            self.settings["rave_preset"].on_message(preset)
+            self._apply_look(look)
+            self.settings["rave_preset"].publish_state()
+            self.settings["rave_preset"].matrix.publish_attributes()
 
     def refresh_content(self) -> Generator[None, None, None]:
         """Consume the latest matching transform without waiting for capture.
