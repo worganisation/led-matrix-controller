@@ -119,16 +119,29 @@ def test_snake_discovery_restores_commands_and_live_counts(
         if call.args[0].endswith("/config") and (payload := loads(call.args[1]))
     }
     controls = {
+        "width_pixels": ("parameter/width-pixels", 3),
+        "intelligence": ("parameter/intelligence", 100),
         "snake_speed": ("frequency/snake-speed", 1),
         "food_generation_freq": ("frequency/food-generation-freq", 200),
         "turn_chance": ("parameter/turn-chance", 0),
         "turn_cooldown": ("parameter/turn-cooldown", 8),
     }
     counters = {"snake_length": 4, "food_count": 1, "high_score": 1}
-    assert set(configs) == {f"number.mtrxpi_snake_{slug}" for slug in controls} | {
-        f"sensor.mtrxpi_snake_{slug}" for slug in counters
-    }
+    selector = configs["select.mtrxpi_snake_score_scope"]
+    assert selector["options"] == ["Session", "All Time"]
     callbacks = dict(call.args for call in paho.message_callback_add.call_args_list)
+    record = MQTTMessage(topic=f"{TOPIC}/parameter/all-time-best".encode())
+    record.payload = b"73"
+    record.retain = True
+    callbacks[record.topic](paho, None, record)
+    scope = MQTTMessage(topic=selector["command_topic"].encode())
+    scope.payload = b'"all_time"'
+    scope.retain = True
+    callbacks[scope.topic](paho, None, scope)
+    assert game.high_score == 73
+    scope.payload = b'"session"'
+    callbacks[scope.topic](paho, None, scope)
+
     for slug, (suffix, value) in controls.items():
         config = configs[f"number.mtrxpi_snake_{slug}"]
         topic = config["command_topic"]

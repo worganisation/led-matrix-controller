@@ -184,6 +184,11 @@ def register_discovery(
 
         if isinstance(content, Snake):
             content.mqtt_client = mqtt_client
+            mqtt_client.add_topic_callback(
+                counter_topic("all_time_best"),
+                content.restore_record,
+                qos=1,
+            )
             state_publishers.append(content.publish_counts)
 
             for slug, icon, unit in (
