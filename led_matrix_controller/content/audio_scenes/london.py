@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
-from functools import cache
+from bisect import bisect_right
+from functools import cache, lru_cache
 from math import cos, sin, tau
 from typing import TYPE_CHECKING
 
+import numpy as np
 from PIL import Image, ImageDraw
+from utils.config import SETTINGS
+from utils.const import ASSETS_DIRECTORY
 
 if TYPE_CHECKING:
     from content.audio_motion import AudioMotion
@@ -15,6 +19,17 @@ _INK = "#090b22"
 _GOLD = "#ffbc60"
 _LIGHT = "#fff4c4"
 _HORIZON = 30
+_RUN_LENGTH = 17.0
+_AMBULANCE = 3
+_SHADOW_ROWS = 2
+_REFLECTIONS = (
+    (246, 166, 72),  # Black cab
+    (244, 55, 71),  # Route 15 double-decker
+    (255, 88, 58),  # Royal Mail van
+    (60, 170, 255),  # Ambulance
+    (38, 212, 177),  # Classic Mini
+    (241, 118, 177),  # Ice cream van
+)
 
 
 def _westminster(draw: ImageDraw.ImageDraw) -> None:
@@ -165,56 +180,126 @@ def _wet_road(draw: ImageDraw.ImageDraw, motion: AudioMotion) -> None:
 
 
 @cache
-def _double_decker() -> Image.Image:
-    """Draw an oncoming red bus with an amber destination display.
+def _fleet() -> tuple[Image.Image, ...]:
+    """Split the bottom-aligned sprites in the same order as their reflections.
 
     Returns:
-        The full sprite with a transparent surround.
+        Transparent vehicle images at their native resolution.
     """
-    bus = Image.new("RGBA", (24, 38))
-    draw = ImageDraw.Draw(bus)
-    draw.rectangle((3, 31, 6, 37), _INK)
-    draw.rectangle((17, 31, 20, 37), _INK)
-    draw.rounded_rectangle((1, 0, 22, 34), 3, "#ff122a")
-    draw.line((3, 0, 20, 0), "#ff715a")
-    for y in (3, 19):
-        draw.rounded_rectangle((4, y, 19, y + 7), 1, _INK)
-        draw.rectangle((5, y + 1, 18, y + 5), "#323057")
-        draw.line((4, y + 1, 19, y + 1), "#ffe4ac", 2)
-        draw.line((12, y, 12, y + 7), _INK)
-        for x in (6, 15):
-            draw.line((x, y + 2, x, y + 5), _GOLD)
-
-    draw.rectangle((4, 12, 19, 16), _INK)
-    draw.line((5, 14, 13, 14), _GOLD, 2)
-    draw.rectangle((16, 13, 18, 15), outline=_GOLD)
-    draw.line((9, 32, 14, 32), _INK, 2)
-    for x in (4, 19):
-        draw.circle((x, 30), 2, _GOLD)
-        draw.circle((x, 30), 1, "white")
-
-    return bus
+    with Image.open(ASSETS_DIRECTORY / "images" / "london-traffic.png") as sheet:
+        width = sheet.width // len(_REFLECTIONS)
+        return tuple(
+            sheet.crop((x, 0, x + width, sheet.height))
+            for x in range(0, sheet.width, width)
+        )
 
 
-def _bus(image: Image.Image, motion: AudioMotion) -> None:
-    """Pass a double-decker on the opposite side of the centre line.
+@lru_cache(maxsize=2)
+def _traffic_run(seed: int) -> tuple[list[int], list[float]]:
+    """Shuffle each group of vehicles and vary the times they enter the street.
+
+    Args:
+        seed: Controller seed plus the group number on the travel clock.
+
+    Returns:
+        Vehicle indices and the boundaries of their passes in travel time.
+    """
+    rng = np.random.default_rng(seed)
+    count = len(_REFLECTIONS)
+    order = [int(index) for index in rng.permutation(count)]
+
+    # Swapping the first two leaves the last vehicle predictable at the next join.
+    if seed and order[0] == np.random.default_rng(seed - 1).permutation(count)[-1]:
+        order[0], order[1] = order[1], order[0]
+
+    interval = _RUN_LENGTH / count
+    starts = [interval * (i + rng.uniform(-0.1, 0.1)) for i in range(1, count)]
+    return order, [0.0, *starts, _RUN_LENGTH]
+
+
+def _passing_vehicle(flow: float) -> tuple[int, float]:
+    """Find the same vehicle and position whenever a frame is drawn again.
+
+    Args:
+        flow: Travel time, advancing faster with the midrange.
+
+    Returns:
+        Vehicle index and progress from the horizon to the edge of the display.
+    """
+    run, position = divmod(flow, _RUN_LENGTH)
+    order, times = _traffic_run(SETTINGS.rng_seed + int(run))
+    slot = bisect_right(times, position) - 1
+
+    return order[slot], (position - times[slot]) / (times[slot + 1] - times[slot])
+
+
+def _reflections(
+    image: Image.Image,
+    vehicle: int,
+    x: int,
+    y: int,
+    width: int,
+    phase: int,
+) -> None:
+    """Break up the coloured reflection and headlight streaks on the wet road.
+
+    Args:
+        image: Street scene.
+        vehicle: Index of the approaching vehicle.
+        x: Centre of the grille.
+        y: Row just below the tyres.
+        width: Projected vehicle width.
+        phase: Ripple offset during the pass.
+    """
+    draw = ImageDraw.Draw(image, "RGBA")
+    for row in range(min(64 - y, round(width * 0.63))):
+        depth = row / width
+        centre = x + round(row * 0.5)
+        half = round((0.43 - abs(depth - 0.15) * 0.25) * width)
+        line = (centre - half, y + row, centre + half, y + row)
+        if row < _SHADOW_ROWS:
+            draw.line(line, (10, 9, 28, 180))
+        elif (row + phase) % 3:
+            draw.line(line, (*_REFLECTIONS[vehicle], round(84 * (1 - depth * 1.5))))
+
+        glow = round(0.075 * width * (1.2 - depth))
+        alpha = round((1 - depth * 1.2) * (118 if (row + phase) % 4 == 0 else 212))
+        for side in (-1, 1):
+            col = x + round(side * 0.30 * width + row * 0.59)
+            draw.line(
+                (col - glow, y + row, col + glow, y + row),
+                (255, 188, 112, alpha // 2),
+            )
+            draw.point((col, y + row), (255, 251, 193, alpha))
+
+
+def _traffic(image: Image.Image, motion: AudioMotion) -> None:
+    """Approach in the opposite lane and sweep out past the right edge.
 
     Args:
         image: Street scene.
         motion: Midrange-driven travel clock.
     """
-    distance = 2 + 36 * ((motion.flow / 6 + 0.34) % 1) ** 2
-    width = round(distance)
-    x, y = 31 + round(1.48 * distance), _HORIZON + width
-    bus = _double_decker().resize((width, round(1.58 * distance)), Image.Resampling.BOX)
+    vehicle, progress = _passing_vehicle(motion.flow)
+    sprite = _fleet()[vehicle]
+    if vehicle == _AMBULANCE:
+        sprite = sprite.copy()
+        draw = ImageDraw.Draw(sprite)
+        left, right = "#5feeff", "#2075ca"
+        if int(progress * 6) % 2:
+            left, right = right, left
 
-    draw = ImageDraw.Draw(image)
-    for side in (-1, 1):
-        col = x + side * round(0.31 * distance)
-        draw.line((col, y, col + width // 3, y + width // 2), "#886489", 2)
-        draw.line((col, y, col + width // 6, y + width // 4), "#ffdca2")
+        draw.line((4, 6, 6, 6), left)
+        draw.line((12, 6, 14, 6), right)
 
-    image.paste(bus, (x - width // 2, y - bus.height), bus)
+    width = round(3 + 26 * progress + 18 * progress**8)
+    height = round(width * sprite.height / sprite.width)
+    x = 31 + round(1.19 * width + 0.15 * max(0, width - sprite.width))
+    y = _HORIZON + width
+    _reflections(image, vehicle, x, y, width, int(progress * 54))
+
+    scaled = sprite.resize((width, height), Image.Resampling.NEAREST)
+    image.paste(scaled, (x - width // 2, y - height), scaled)
 
 
 def _rear_window(draw: ImageDraw.ImageDraw, x: int, y: int, flow: float) -> None:
@@ -341,6 +426,6 @@ def london_drive(motion: AudioMotion) -> Image.Image:
             draw.point((x, y), (255, 61 + round(180 * motion.treble), 141))
 
     _wet_road(draw, motion)
-    _bus(image, motion)
+    _traffic(image, motion)
     _bmw(draw, motion)
     return image

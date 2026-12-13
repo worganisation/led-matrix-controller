@@ -618,7 +618,12 @@ def test_missed_read_holds_briefly_then_expires(
 
 @pytest.mark.parametrize(
     "style",
-    [AudioStyle.BASS_JELLY, AudioStyle.DANCING_PENGUINS, AudioStyle.RAVE],
+    [
+        AudioStyle.BASS_JELLY,
+        AudioStyle.DANCING_PENGUINS,
+        AudioStyle.LONDON_DRIVE,
+        AudioStyle.RAVE,
+    ],
 )
 def test_scene_and_clock_resume_after_doorbell(
     frames: helpers.AudioFrameBuffer,
