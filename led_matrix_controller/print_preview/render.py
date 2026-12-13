@@ -31,7 +31,6 @@ MODEL_ROLES = {
 }
 SIDE = 256
 BUILD_STEPS = 1024
-MAX_POSES = 65536
 AZIMUTH = math.radians(-65)
 FRAME_COUNT = 80
 FRAME_DURATION_MS = 100
@@ -212,14 +211,14 @@ def motion(
         lens: Camera shared with the native render.
 
     Returns:
-        Bounded table of file positions, normalised X/Y and projected Z lift.
+        One file position, normalised X/Y and projected Z lift per extrusion.
     """
-    indices = np.linspace(0, len(roads) - 1, min(len(roads), MAX_POSES), dtype=int)
-    poses = np.empty(len(indices), dtype=[("offset", "u8"), ("xyz", "f4", 3)])
-    poses["offset"] = offsets[indices]
-    poses["xyz"][:, :2] = (roads[indices, 3:5] - lens.center[:2]) / lens.radius
+    # A short turn can sit between two long passes. Keep both ends of every pass.
+    poses = np.empty(len(roads), dtype=[("offset", "u8"), ("xyz", "f4", 3)])
+    poses["offset"] = offsets
+    poses["xyz"][:, :2] = (roads[:, 3:5] - lens.center[:2]) / lens.radius
     poses["xyz"][:, 2] = (
-        (roads[indices, 5] - lens.floor) * lens.scale * math.cos(lens.elevation)
+        (roads[:, 5] - lens.floor) * lens.scale * math.cos(lens.elevation)
     )
 
     return poses
@@ -289,7 +288,7 @@ def render(gcode: Path, output: Path) -> None:
 
         return Image.fromarray(shades).resize((64, 64), Image.Resampling.LANCZOS)
 
-    # Bound runtime storage independently of job length. Each road is drawn once
+    # Bound snapshot storage independently of job length. Each road is drawn once
     # during the build, with the same depth buffer carried across checkpoints.
     stops = np.linspace(1, len(roads), min(len(roads), BUILD_STEPS), dtype=int)
     build = np.zeros(

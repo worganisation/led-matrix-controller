@@ -217,6 +217,31 @@ def test_toolpath_follows_axes_at_constant_layer_height() -> None:
     assert view.point(-POST, 0, raised[2] + 6)[1] < left[1]
 
 
+def test_long_print_keeps_the_turn_between_infill_passes() -> None:
+    """Follow a long pass at the correct file offset even in a dense print."""
+    roads = np.tile(
+        np.array(
+            [
+                [0, 0, 0.2, 40, 0, 0.2, 0.45, 0.2],
+                [40, 0, 0.2, 40, 0.5, 0.2, 0.45, 0.2],
+                [40, 0.5, 0.2, 0, 0.5, 0.2, 0.45, 0.2],
+                [0, 0.5, 0.2, 0, 0, 0.2, 0.45, 0.2],
+            ],
+            dtype=np.float32,
+        ),
+        (18_000, 1),
+    )
+    offsets = np.arange(32, len(roads) * 32 + 1, 32, dtype=np.uint64)
+    poses = motion(roads, offsets, camera(roads))
+    start, stop = int(offsets[-3]), int(offsets[-2])
+    path = toolpath(poses, start, stop, frame_rate=60)
+
+    assert path[0][0] == start
+    assert path[-1][0] == stop
+    assert path[0][1][0] > 0.9
+    assert path[-1][1][0] < -0.9
+
+
 def test_frame_rate_applies_to_next_confirmed_interval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
