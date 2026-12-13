@@ -443,7 +443,7 @@ def test_intelligence_controls_planning(game: Snake) -> None:
     """
     game._reset()
     game.turn_chance = 0
-    game.intelligence = 100
+    game.intelligence = 99
     assert game._next_head() == (6, 8)
     game.intelligence = 0
     assert {game._next_head() for _ in range(40)} == {(6, 8), (5, 7), (7, 7)}
@@ -504,3 +504,54 @@ def test_game_over_replaces_entire_playfield(game: Snake) -> None:
 
     next(frames)
     assert game.status == "playing"
+
+
+@pytest.mark.parametrize("width", range(2, 7))
+def test_perfect_play_fills_board(game: Snake, width: int) -> None:
+    """Win at every width despite random turns and varying food availability.
+
+    Args:
+        game: Isolated game with a seeded random generator.
+        width: Segment width selecting the board shape.
+    """
+    game.width_pixels = width
+    game.turn_chance = 100
+    game.turn_cooldown = 0
+    frames = displayed_frames(game)
+    next(frames)
+    next(frames)
+    assert game.direction != (0, 1)
+
+    game.intelligence = 100
+    next(frames)
+    assert game.frame_index == 0
+    size = game.pixels.size
+    with patch.object(Snake, "_draw"):
+        for _ in range(size * size):
+            previous = game.head_location
+            game._tick()
+            y, x = game.head_location
+            assert abs(y - previous[0]) + abs(x - previous[1]) == 1
+            assert (
+                np.count_nonzero(game.pixels == State.BODY.state) == game.snake_length - 1
+            )
+            if game.status != "playing":
+                break
+
+    assert game.status == "won"
+    assert game.snake_length == size
+    assert game.high_score == size - INITIAL_LENGTH
+    game._draw()
+    result = game.get_content()
+    game.stop(StopType.PRIORITY, reset_priority=False)
+    game.stop_reason = None
+    resumed = displayed_frames(game)
+    np.testing.assert_array_equal(next(resumed), result)
+    list(islice(resumed, RESTART_TICKS))
+    assert game.status == "playing"
+    assert game.snake_length == INITIAL_LENGTH
+
+    game.intelligence = 99
+    next(resumed)
+    assert game.frame_index == 1
+    assert game.head_location[0] * game.head_location[1] > 0

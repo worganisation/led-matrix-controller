@@ -6,6 +6,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from enum import StrEnum
 from functools import lru_cache
+from itertools import islice
 from threading import Lock
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
 Cell = tuple[int, int]
 DIRECTIONS = ((0, 1), (1, 0), (0, -1), (-1, 0))
 MAX_INTELLIGENCE = 100
+ROUTE_INTELLIGENCE = MAX_INTELLIGENCE - 1
 MIN_WIDTH = 2
 CELL_SIZE = 4
 COLUMNS = (const.MATRIX_WIDTH - 4) // CELL_SIZE
@@ -52,6 +54,35 @@ def counter_topic(slug: str) -> str:
         The counter's state topic on this controller.
     """
     return f"{TOPIC}/parameter/{slug.replace('_', '-')}"
+
+
+def _cycle(rows: int, columns: int) -> dict[Cell, int]:
+    """Index an adjacent loop through the board in traversal order.
+
+    Args:
+        rows: Playfield height in cells.
+        columns: Playfield width in cells.
+
+    Returns:
+        A position for each cell except the bottom-left corner on odd-area boards.
+    """
+    if rows % 2 and not columns % 2:
+        return {(x, y): index for (y, x), index in _cycle(columns, rows).items()}
+
+    # Reserve column zero for the return leg. On an odd board extend the
+    # bottom horizontal edges in pairs, leaving one corner for the last move.
+    height = rows - rows % 2
+    path = [(y, 0) for y in range(height)]
+    for y in reversed(range(height)):
+        if y % 2:
+            for x in range(1, columns):
+                path.append((y, x))
+                if y == rows - 2 and x % 2:
+                    path.extend(((y + 1, x), (y + 1, x + 1)))
+        else:
+            path.extend((y, x) for x in reversed(range(1, columns)))
+
+    return {cell: index for index, cell in enumerate(path)}
 
 
 class ScoreScope(StrEnum):
@@ -99,7 +130,7 @@ class Snake(Automaton):
             unit_of_measurement="%",
             display_mode="slider",
         ),
-    ] = MAX_INTELLIGENCE
+    ] = ROUTE_INTELLIGENCE
     score_scope: Annotated[
         ScoreScope,
         ParameterSetting(icon="mdi:trophy", invoke_settings_callback=True),
@@ -151,6 +182,7 @@ class Snake(Automaton):
     all_time_best: int = field(default=0, init=False)
     _record_lock: Lock = field(default_factory=Lock, init=False, repr=False)
     _cell_size: int = field(default=CELL_SIZE, init=False)
+    _route: dict[Cell, int] = field(default_factory=dict, init=False, repr=False)
     _shown_best: int = field(default=0, init=False)
     status: Literal["playing", "lost", "won"] = field(default="playing", init=False)
 
@@ -275,8 +307,20 @@ class Snake(Automaton):
                 rule.target_view = self.pixels[rule.target_slice]
 
         rows, columns = self.shape
-        row, col = self.head_location = (rows // 2, columns // 2)
-        self.direction = DIRECTIONS[0]
+        self._route = (
+            _cycle(rows, columns) if self.intelligence == MAX_INTELLIGENCE else {}
+        )
+        if self._route:
+            # Every loop begins with a straight run along the outer edge.
+            start = list(islice(self._route, INITIAL_LENGTH))
+            row, col = start[-1]
+            self.direction = row - start[-2][0], col - start[-2][1]
+        else:
+            row, col = rows // 2, columns // 2
+            self.direction = DIRECTIONS[0]
+
+        self.head_location = row, col
+        dy, dx = self.direction
         self.snake_length = INITIAL_LENGTH
         self.status = "playing"
         self._last_turn_tick = self._restart_ticks = self.frame_index = 0
@@ -285,17 +329,22 @@ class Snake(Automaton):
         self.durations.fill(0)
         self.pixels[self.head_location] = State.HEAD.state
         for age in range(1, INITIAL_LENGTH):
-            self.pixels[row, col - age] = State.BODY.state
-            self.durations[row, col - age] = age
+            cell = row - dy * age, col - dx * age
+            self.pixels[cell] = State.BODY.state
+            self.durations[cell] = age
 
-        self.pixels[row, col + 3] = State.FOOD.state
+        self.pixels[row + dy * 3, col + dx * 3] = State.FOOD.state
         self.food_count = 1
         self.publish_counts()
         self._draw()
 
     def _spawn_food(self) -> None:
-        """Place an apple uniformly among the remaining unoccupied cells."""
-        free = np.flatnonzero(self.pixels == State.EMPTY.state)
+        """Place an apple on a free cell, reserving an odd loop's exit until last."""
+        empty = self.pixels == State.EMPTY.state
+        if self.snake_length < len(self._route) < self.pixels.size:
+            empty[-1, 0] = False
+
+        free = np.flatnonzero(empty)
         if free.size:
             self.pixels.flat[const.RNG.choice(free)] = State.FOOD.state
             self.food_count += 1
@@ -306,6 +355,9 @@ class Snake(Automaton):
         Returns:
             A neighbouring cell, or None if the walls and body trap the head.
         """
+        if self._route:
+            return self._perfect_step()
+
         rows, columns = self.shape
         row, col = self.head_location
         dy, dx = self.direction
@@ -334,12 +386,58 @@ class Snake(Automaton):
                 return turns[const.RNG.integers(len(turns))]
 
         if (
-            self.intelligence < MAX_INTELLIGENCE
+            self.intelligence < ROUTE_INTELLIGENCE
             and const.RNG.integers(100) >= self.intelligence
         ):
             return available[const.RNG.integers(len(available))]
 
         return self._food_route(available, blocked)
+
+    def _perfect_step(self) -> Cell:
+        """Advance in cycle order, taking shortcuts that preserve a path to food.
+
+        Returns:
+            The farthest neighbouring step that passes neither tail nor apple.
+            The immediate successor is always safe because the tail vacates it.
+        """
+        row, col = self.head_location
+        size = len(self._route)
+        if self.snake_length == size:
+            corner = self.shape[0] - 1, 0
+            if abs(row - corner[0]) + col == 1:
+                return corner
+
+        return self._shortcut(row, col, self._route[self.head_location])
+
+    def _shortcut(self, row: int, col: int, start: int) -> Cell:
+        """Keep the body in cycle order and never skip an uneaten apple.
+
+        Args:
+            row: Head row.
+            col: Head column.
+            start: Head index on the cycle.
+
+        Returns:
+            The next cycle cell or a closer safe neighbour toward food.
+        """
+        size = len(self._route)
+        tail = divmod(int(self.durations.argmax()), self.shape[1])
+        limit = max(1, (self._route[tail] - start) % size - 1)
+        for y, x in np.argwhere(self.pixels == State.FOOD.state):
+            if (y, x) in self._route:
+                limit = min(limit, (self._route[y, x] - start) % size)
+
+        best = 0
+        destination = self.head_location
+        for dy, dx in DIRECTIONS:
+            cell = row + dy, col + dx
+            if cell in self._route:
+                distance = (self._route[cell] - start) % size
+                if best < distance <= limit:
+                    best = distance
+                    destination = cell
+
+        return destination
 
     def _food_route(self, available: list[Cell], blocked: Mask) -> Cell:
         """Find the first step of a shortest path to an apple.
@@ -458,7 +556,12 @@ class Snake(Automaton):
         Returns:
             The full RGBA image for this simulation tick.
         """
-        if self._cell_size != self.width_pixels:
+        if self._route and self.intelligence < MAX_INTELLIGENCE:
+            self._route.clear()
+
+        if self._cell_size != self.width_pixels or (
+            self.intelligence == MAX_INTELLIGENCE and not self._route
+        ):
             self._reset()
             self._tick_due = False
 
