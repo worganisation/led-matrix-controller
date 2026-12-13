@@ -80,8 +80,31 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | Neon Drive | `"neon_drive"` | A sports car bounces and flares its exhaust on a neon highway. |
 | Prism Bloom | `"prism_bloom"` | Rotating petals expand with the bass and shimmer with the treble. |
 | Kaiju Clash | `"kaiju_clash"` | A volcanic ape and a sea dragon trade punches and stomps. The ten towers light up from bass on the left to treble on the right, with one window holding each peak. Sustained bass charges the dragon’s breath, mids open their jaws and treble scatters sparks. |
+| Rave | `"rave"` | Backlights pick out a crowd on each kick. Bass fills the haze, mids move the beams and treble catches the fixtures. |
 
 The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.
+
+#### Rave
+
+Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mtrxpi_audio_visualiser_rave_preset`. Printworks is the starting look. Each preset sets five independent controls. To put the violet eclipse in the red hall, start with The Ritual, select Press Halls for the venue and choose Inferno for the palette.
+
+| Preset | Venue | Crowd | Stage | Lighting | Palette |
+| --- | --- | --- | --- | --- | --- |
+| Printworks | Press Halls | Packed | Monolith | Industrial | Inferno |
+| The Ritual | Cathedral | On Shoulders | Eclipse | Hypnotic | Ultraviolet |
+| Sub Zero | Warehouse | Hands Up | LED Wall | Laser Tunnel | Ice Blue |
+| Closing Set | Outdoor Festival | Hands Up | DJ Booth | Euphoric | Amber |
+| Alien Transmission | The Void | Sparse | Giant Eye | Hypnotic | Acid Green |
+| Berlin Underground | Warehouse | Packed | DJ Booth | Blackout | Monochrome |
+| Headliner | Outdoor Festival | On Shoulders | LED Wall | Auto | Spectrum |
+
+The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. Choose **None** for an empty floor. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
+
+- **Auto** lighting follows the music's energy within the current show. It reassesses the rig on every fourth detected kick and returns to Hypnotic in quiet passages.
+- **Shuffle** (`switch.mtrxpi_audio_visualiser_rave_shuffle`) changes to a different named show on the first kick after three minutes of active Rave playback. Interruptions pause the timer. Choosing a show or editing a component starts the interval again.
+- **Minimum brightness** (`number.mtrxpi_audio_visualiser_rave_minimum_brightness`) sets the idle light level. The default is 20% so the crowd stays faintly visible. **Beat intensity** (`number.mtrxpi_audio_visualiser_rave_beat_intensity`) controls how strongly the lights and crowd respond. It defaults to 100%. Both sliders run from 0 to 100 and keep their values across presets. The matrix brightness remains independent.
+
+For MQTT, publish a **non-retained** JSON string such as `"the_ritual"` or `"random"` to `/mtrxpi/audio-visualiser/parameter/rave-preset`. The controller retains the individual choices so reconnecting restores the same composition. Send direct edits as retained JSON to the same topic prefix with the control name in kebab case, for example `"laser_tunnel"` on `/mtrxpi/audio-visualiser/parameter/rave-lighting`, `true` on `/mtrxpi/audio-visualiser/parameter/rave-shuffle` or `15` on `/mtrxpi/audio-visualiser/parameter/rave-minimum-brightness`. Read each effective value on the corresponding `/state` topic.
 
 ### Raining Grid
 

@@ -90,7 +90,7 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
         command_topic=setting.mqtt_topic,
         state_topic=f"{setting.mqtt_topic}/state",
         icon=setting.icon,
-        retain=True,
+        retain=setting.retain_command,
     )
 
     return f"homeassistant/{domain}/{unique_id}/config", payload

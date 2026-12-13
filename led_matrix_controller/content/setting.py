@@ -87,6 +87,9 @@ class Setting(Generic[S]):
     state_topic: str | None = field(default=None, init=False, repr=False)
     """Dedicated state topic assigned when discovery exposes this setting."""
 
+    retain_command: bool = True
+    """Persist a setting command unless it is a one-shot action such as Random."""
+
     type_: type[S] = field(init=False, repr=False)
     """The type of the setting's value (e.g. int, float, bool)."""
 

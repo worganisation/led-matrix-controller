@@ -11,11 +11,14 @@ from utils.helpers import AudioStyle
 from .dancers import dancing_aliens, dancing_penguins, dancing_skeleton
 from .encounters import alien_abduction, disco_toast
 from .kaiju import kaiju_clash
+from .rave import render_rave
 from .visions import neon_drive, prism_bloom, the_watcher
 
 if TYPE_CHECKING:
     from content.audio_motion import AudioMotion
     from content.base import GridView
+
+    from .rave.looks import Rave
 
 _SCENES = {
     AudioStyle.DANCING_PENGUINS: dancing_penguins,
@@ -30,18 +33,22 @@ _SCENES = {
 }
 
 
-def render_scene(style: AudioStyle, motion: AudioMotion) -> GridView:
+def render_scene(style: AudioStyle, motion: AudioMotion, rave: Rave) -> GridView:
     """Draw one scene using the shared audio clock.
 
     Args:
         style: Selected animated style.
         motion: Current audio envelopes and beat cues.
+        rave: Venue controls and active automatic lighting.
 
     Returns:
         A native 64 by 64 RGBA frame.
     """
     if style is AudioStyle.BASS_JELLY:
         return bass_jelly(motion)
+
+    if style is AudioStyle.RAVE:
+        return render_rave(motion, rave)
 
     image = _SCENES[style](motion)
     return np.asarray(image.convert("RGBA"), dtype=np.int_)

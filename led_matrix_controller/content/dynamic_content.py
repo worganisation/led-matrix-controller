@@ -101,7 +101,16 @@ class DynamicContent(ContentBase[GridView], ABC):
         *,
         invoke_callback: bool = False,
     ) -> Self:
-        """Update a setting."""
+        """Update a setting and publish its command and effective state.
+
+        Args:
+            slug: Registered setting name.
+            value: Internal value to apply.
+            invoke_callback: Also notify the content for a normally silent setting.
+
+        Returns:
+            This content instance.
+        """
         setting = self.settings[slug]
 
         setting.value = value
@@ -118,7 +127,7 @@ class DynamicContent(ContentBase[GridView], ABC):
         setting.mqtt_client.publish(
             setting.mqtt_topic,
             payload,
-            retain=True,
+            retain=setting.retain_command,
         )
 
         setting.publish_state()

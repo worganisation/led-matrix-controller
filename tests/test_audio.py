@@ -17,6 +17,7 @@ import pytest
 from content import Clock, Combination, GifViewer
 from content.audio_motion import AudioMotion
 from content.audio_scenes import render_scene
+from content.audio_scenes.rave.looks import Rave
 from content.audio_visualiser import AudioVisualiser
 from content.base import StopType
 from content.bass_jelly import bass_jelly
@@ -437,8 +438,12 @@ def test_scene_responds_to_kick(processor_module: ModuleType, style: AudioStyle)
             0.01,
         )
 
-    active = render_scene(style, motion)
-    idle = render_scene(style, AudioMotion(elapsed=motion.elapsed, flow=motion.flow))
+    active = render_scene(style, motion, Rave())
+    idle = render_scene(
+        style,
+        AudioMotion(elapsed=motion.elapsed, flow=motion.flow),
+        Rave(),
+    )
     assert active.shape == (64, 64, 4)
     assert 0 <= active.min() <= active.max() <= 255
     assert np.all(active[:, :, 3] == 255)
@@ -461,11 +466,11 @@ def test_kaiju_breath_crosses_the_skyline_on_sustained_bass(
     for samples in _tone(75, 80):
         motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
 
-    lit = render_scene(style, motion)
+    lit = render_scene(style, motion, Rave())
     for samples in _tone(0, 120):
         motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
 
-    idle = render_scene(style, motion)
+    idle = render_scene(style, motion, Rave())
     assert motion.beat == 1
     assert lit[23:36, 26:34, 2].mean() > idle[23:36, 26:34, 2].mean() + 40
 
@@ -611,7 +616,10 @@ def test_missed_read_holds_briefly_then_expires(
         assert not visualiser.get_content().any()
 
 
-@pytest.mark.parametrize("style", [AudioStyle.BASS_JELLY, AudioStyle.DANCING_PENGUINS])
+@pytest.mark.parametrize(
+    "style",
+    [AudioStyle.BASS_JELLY, AudioStyle.DANCING_PENGUINS, AudioStyle.RAVE],
+)
 def test_scene_and_clock_resume_after_doorbell(
     frames: helpers.AudioFrameBuffer,
     monkeypatch: pytest.MonkeyPatch,
