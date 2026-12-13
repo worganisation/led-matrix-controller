@@ -10,13 +10,15 @@ import time
 from contextlib import closing
 from pathlib import Path
 from typing import TYPE_CHECKING
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
 from content import Clock, Combination, GifViewer
 from content.audio_motion import AudioMotion
 from content.audio_scenes import render_scene
+from content.audio_scenes.dancers import load_dance_sheet
+from content.audio_scenes.london import load_traffic_sprites
 from content.audio_scenes.rave.looks import Rave
 from content.audio_visualiser import AudioVisualiser
 from content.base import StopType
@@ -498,6 +500,31 @@ def test_dance_steps_follow_attacks(processor_module: ModuleType) -> None:
 
     assert motion.beat == 2
     assert motion.swing < -0.8
+
+
+@pytest.mark.parametrize("style", [AudioStyle.DANCING_ALIENS, AudioStyle.LONDON_DRIVE])
+def test_scene_artwork_survives_privilege_drop(
+    monkeypatch: pytest.MonkeyPatch,
+    style: AudioStyle,
+) -> None:
+    """Render the first special move or passing vehicle after losing file access.
+
+    Args:
+        monkeypatch: Isolate the content registry for a fresh controller.
+        style: Scene whose sprites must be ready before the matrix starts.
+    """
+    monkeypatch.setattr("content.base._CONTENT_STORE", {})
+    motion = AudioMotion(beat=5, elapsed=1.2, _last_beat=1, flow=1.7, lift=0.45)
+    expected = render_scene(style, motion, Rave(), alien_grooviness=96)
+
+    load_dance_sheet.cache_clear()
+    load_traffic_sprites.cache_clear()
+    visualiser = AudioVisualiser()
+
+    with patch("PIL.Image.open", side_effect=PermissionError):
+        frame = render_scene(style, motion, visualiser._rave, alien_grooviness=96)
+
+    np.testing.assert_array_equal(frame, expected)
 
 
 def test_alien_grooviness_changes_live_steps(
