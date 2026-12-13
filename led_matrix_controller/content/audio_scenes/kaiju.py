@@ -138,21 +138,21 @@ def kaiju_clash(motion: AudioMotion) -> Image.Image:
     Returns:
         One native-resolution city scene.
     """
-    image = sky("#1d1147", "#ff7972").copy()
+    image = sky("#170e3b", "#ce5c68").copy()
     draw = ImageDraw.Draw(image)
     stars(draw, motion, 16)
-    draw.circle((31, 15), 12, "#fa6766")
-    draw.circle((31, 15), 10, "#ffb769")
-    draw.circle((31, 15), 8, "#ffe6a0")
+    draw.circle((31, 15), 12, "#bd495b")
+    draw.circle((31, 15), 10, "#cb804f")
+    draw.circle((31, 15), 8, "#d2a66f")
     for i in range(6):
         x = (i * 15 + int(motion.elapsed * 2)) % 80 - 16
-        draw.line((x, 4 + 3 * i, x + 14, 4 + 3 * i), "#e46b91", 2)
+        draw.line((x, 4 + 3 * i, x + 14, 4 + 3 * i), "#b65078", 2)
 
     for x in range(0, 64, 4):
         roof = 44 - x * 7 % 12
-        draw.rectangle((x, roof, x + 3, 63), "#612760")
-        draw.line((x + 1, roof, x + 1, roof - 3), "#612760")
-        draw.point((x + 1, roof - 3), "#ff9095")
+        draw.rectangle((x, roof, x + 3, 63), "#4e2052")
+        draw.line((x + 1, roof, x + 1, roof - 3), "#4e2052")
+        draw.point((x + 1, roof - 3), "#ca6a7b")
 
     _dragon(draw, motion)
     _ape(draw, motion)
