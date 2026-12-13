@@ -197,6 +197,26 @@ def test_worker_reconfigures_on_its_own_thread(
     assert stream.close.call_count == 2
 
 
+def test_usb_capture_fallback(processor_module: ModuleType) -> None:
+    """Select the USB input even when the first USB device is playback only.
+
+    Args:
+        processor_module: Processor with mocked PortAudio and MQTT.
+    """
+    audio = Mock()
+    processor_module.pyaudio.paInvalidDevice = -9996
+    audio.get_device_count.return_value = 2
+    audio.get_device_info_by_index.side_effect = [
+        {"name": "USB Audio", "maxInputChannels": 0},
+        {"name": "USB Audio", "maxInputChannels": 1},
+    ]
+    stream = Mock()
+    audio.open.side_effect = [OSError(-9996, "Invalid input device"), stream]
+
+    assert processor_module._open_input(audio, 441, 44100) is stream
+    assert audio.open.call_args.kwargs["input_device_index"] == 1
+
+
 def test_worker_failure_requests_service_restart(
     processor_module: ModuleType,
     monkeypatch: pytest.MonkeyPatch,

@@ -7,6 +7,7 @@ import os
 import signal
 import threading
 import time
+from functools import partial
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -38,6 +39,48 @@ MAX_MAGNITUDE_TOPIC: Final = const.AUDIO_MAX_MAGNITUDE_TOPIC
 MIN_MAGNITUDE_ABSOLUTE_STEP: Final = 1e-6
 MAX_SAMPLE_RATE: Final = 100000
 TELEMETRY_INTERVAL: Final = 1.0
+
+
+def _open_input(
+    audio: pyaudio.PyAudio,
+    chunk_size: int,
+    sample_rate: int,
+) -> pyaudio.Stream:
+    """Open the default input, falling back to the Pi's USB capture device.
+
+    Args:
+        audio: PortAudio instance owned by the capture worker.
+        chunk_size: Samples per read.
+        sample_rate: Requested input frequency in Hz.
+
+    Returns:
+        An active mono capture stream.
+
+    Raises:
+        OSError: The requested input cannot be opened.
+    """
+    open_device = partial(
+        audio.open,
+        format=pyaudio.paInt16,
+        channels=1,
+        rate=sample_rate,
+        input=True,
+        frames_per_buffer=chunk_size,
+    )
+
+    try:
+        return open_device()
+    except OSError as exc:
+        if exc.errno != pyaudio.paInvalidDevice:
+            raise
+
+        for index in range(audio.get_device_count()):
+            device = audio.get_device_info_by_index(index)
+            if device["maxInputChannels"] and "USB Audio" in str(device["name"]):
+                LOGGER.info("Using USB capture device %d", index)
+                return open_device(input_device_index=index)
+
+        raise
 
 
 class AudioProcessor:
@@ -184,13 +227,7 @@ class AudioProcessor:
                         continue
 
                     chunk_size, sample_rate = config
-                    stream = audio.open(
-                        format=pyaudio.paInt16,
-                        channels=1,
-                        rate=sample_rate,
-                        input=True,
-                        frames_per_buffer=chunk_size,
-                    )
+                    stream = _open_input(audio, chunk_size, sample_rate)
                     stream_config = config
                     analysis_style = None
                     LOGGER.info("Audio stream configured: %s samples at %s Hz", *config)
