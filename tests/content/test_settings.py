@@ -112,3 +112,35 @@ def test_transition_completion_publishes_scaled_current_state() -> None:
     assert setting.value == pytest.approx(1.0)
     assert client.publish.call_args.args == (setting.state_topic, "100.0")
     assert client.publish.call_args.kwargs == {"qos": 1, "retain": True}
+
+
+@pytest.mark.parametrize("valid", [42, 0.75])
+@pytest.mark.parametrize("command", [False, True])
+def test_numeric_command_preserves_level(valid: float, command: bool) -> None:
+    """Keep a numeric level when a switch payload arrives on its command topic.
+
+    Args:
+        valid: Accepted integer or fractional level.
+        command: Decoded JSON boolean.
+    """
+    content = Mock(level=0)
+    setting = ParameterSetting[float](icon="", unit_of_measurement="%", strict=False)
+    setting.setup(field_name="level", instance=content, type_=type(valid))
+    setting.matrix = Mock()
+
+    setting.on_message(valid)
+    setting.on_message(command)
+    assert content.level == valid
+
+
+def test_boolean_switch_commands() -> None:
+    """Apply both switch states through the MQTT callback."""
+    content = Mock(enabled=False)
+    setting = ParameterSetting[bool](icon="")
+    setting.setup(field_name="enabled", instance=content, type_=bool)
+    setting.matrix = Mock()
+
+    setting.on_message(raw_payload=True)
+    assert content.enabled is True
+    setting.on_message(raw_payload=False)
+    assert content.enabled is False
