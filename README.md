@@ -74,7 +74,7 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | Disco Toast | `"disco_toast"` | Toast pops out on the beat and sings along to the midrange. |
 | The Watcher | `"the_watcher"` | Bass opens a floating eye above a candlelit staircase. |
 | Neon Drive | `"neon_drive"` | A sports car bounces and flares its exhaust on a neon highway. |
-| London Drive | `"london_drive"` | A grey 2016 BMW 1 Series passes red double-deckers on wet London streets. Each kick bounces the suspension and flares both exhaust tips on the left. Bass brightens the reflections, mids speed up the traffic and treble sparkles on the London Eye. |
+| London Drive | `"london_drive"` | A grey 2016 BMW 1 Series passes a black cab, a No. 15 double-decker, a Royal Mail van, an ambulance, a classic Mini and an ice cream van in a shuffled order with varying gaps. Each kick bounces the suspension and flares both exhaust tips on the left. Bass brightens the reflections, mids speed up the traffic and treble sparkles on the London Eye. |
 | Prism Bloom | `"prism_bloom"` | Rotating petals expand with the bass and shimmer with the treble. |
 | Godzilla vs Kong | `"kaiju_clash"` | Kong punches and Godzilla stomps on alternating kicks. The ten towers light up from bass on the left to treble on the right, with one window holding each peak. Sustained bass charges Godzilla’s breath, mids open their jaws and treble scatters sparks. |
 | Rave | `"rave"` | Backlights pick out a crowd on each kick. Bass fills the haze, mids move the beams and treble catches the fixtures. |
