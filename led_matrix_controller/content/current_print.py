@@ -16,8 +16,8 @@ import numpy as np
 from content.base import GridView, StopType
 from content.dynamic_content import DynamicContent
 from content.setting import ParameterSetting
-from print_preview.bed import BUILD_FPS, PARK_FRAMES, prepare_frames
-from print_preview.protocol import DIRECTORY, STATE_TOPIC
+from print_preview.bed import PARK_FRAMES, prepare_frames
+from print_preview.protocol import ACTIVE_POLL, DIRECTORY, STATE_TOPIC
 from pydantic import BaseModel, Field, ValidationError
 
 if TYPE_CHECKING:
@@ -74,7 +74,9 @@ class Playback:
         frames = self.frames
         elapsed = (self.frozen if self.frozen is not None else monotonic()) - self.started
         if not self.finished:
-            return frames[min(int(elapsed * BUILD_FPS), len(frames) - 1)]
+            # Keep this interval on its original clock when the slider changes.
+            index = int(elapsed * len(frames) / ACTIVE_POLL)
+            return frames[min(index, len(frames) - 1)]
 
         index = int(elapsed * 10)
         if index >= PARK_FRAMES:
@@ -99,6 +101,17 @@ class CurrentPrint(DynamicContent):
             invoke_settings_callback=True,
         ),
     ] = 100
+    frame_rate: Annotated[
+        int,
+        ParameterSetting(
+            minimum=1,
+            maximum=60,
+            icon="mdi:filmstrip",
+            unit_of_measurement="fps",
+            display_mode="slider",
+            validator=lambda value: not isinstance(value, bool),
+        ),
+    ] = 16
     _colour: tuple[int, int, int] = field(default=MINT, repr=False)
     _enabled: bool = field(default=True, repr=False)
     _state: PreviewState | None = field(default=None, repr=False)
@@ -370,6 +383,7 @@ class CurrentPrint(DynamicContent):
                 colour,
                 size,
                 finished=finished,
+                frame_rate=self.frame_rate,
                 previous_position=previous_position if not finished else None,
             )
         except (ValueError, OSError, IndexError, EOFError):

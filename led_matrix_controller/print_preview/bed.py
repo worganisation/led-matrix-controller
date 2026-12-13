@@ -16,7 +16,6 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 PARK_FRAMES = 10
-BUILD_FPS = 16
 AMBER = (252, 160, 55)
 GREEN = (46, 238, 166)
 BACKGROUND = (2, 3, 5)
@@ -235,6 +234,8 @@ def toolpath(
     motion: NDArray[np.void],
     start: int | None,
     stop: int,
+    *,
+    frame_rate: int,
 ) -> list[tuple[int, tuple[float, float, float]]]:
     """Resample only the deposition moves between two confirmed file positions.
 
@@ -242,6 +243,7 @@ def toolpath(
         motion: Byte-indexed nozzle coordinates for this job.
         start: Previous confirmed position, or None on first display.
         stop: Latest confirmed position.
+        frame_rate: Motion samples per second for this interval.
 
     Returns:
         Ordered file offsets and poses for one pass, holding the endpoint on stalls.
@@ -264,7 +266,7 @@ def toolpath(
     points = motion["xyz"][first : last + 1]
     distance = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
     lengths = np.concatenate(([0.0], np.cumsum(distance, dtype=float)))
-    ticks = np.linspace(0, lengths[-1], BUILD_FPS * ACTIVE_POLL)
+    ticks = np.linspace(0, lengths[-1], frame_rate * ACTIVE_POLL)
     xs, ys, lifts = (np.interp(ticks, lengths, values) for values in points.T)
     reached = np.searchsorted(lengths, ticks, side="right") - 1
     positions = offsets[first + reached]
@@ -340,6 +342,7 @@ def prepare_frames(
     size: int,
     *,
     finished: bool,
+    frame_rate: int,
     previous_position: int | None = None,
 ) -> tuple[NDArray[np.uint8], ...]:
     """Prepare the actual toolpath interval or the completed print's orbit.
@@ -351,6 +354,7 @@ def prepare_frames(
         colour: Owner's selected filament highlight colour.
         size: Percentage of the panel to fill.
         finished: Whether this exact run completed successfully.
+        frame_rate: Desired frames per second during deposition.
         previous_position: Beginning of a newly confirmed interval.
 
     Returns:
@@ -365,7 +369,7 @@ def prepare_frames(
     view = Projection(*map(float, build["view"][0]))
     bed = plate(view)
     lookup = filament_palette(colour)
-    path = toolpath(motion, previous_position, position)
+    path = toolpath(motion, previous_position, position, frame_rate=frame_rate)
     if finished:
         frames = finished_frames(directory, view, bed, lookup, path[-1][1])
     else:

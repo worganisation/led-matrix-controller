@@ -16,6 +16,7 @@ from content.print_progress import PrintProgress
 from content.raining_grid import State
 from models.matrix import Matrix
 from print_preview.bed import AMBER, GREEN, POST, prepare_frames, toolpath
+from print_preview.protocol import ACTIVE_POLL
 from print_preview.render import Projection, camera, motion
 
 if TYPE_CHECKING:
@@ -165,10 +166,10 @@ def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
     folder = tmp_path / "stages"
     build_assets(folder)
     colour = (255, 128, 0)
-    empty = prepare_frames(folder, 0, 100, colour, 100, finished=False)
-    early = prepare_frames(folder, 69, 100, colour, 100, finished=False)
-    late = prepare_frames(folder, 70, 100, colour, 100, finished=False)
-    small = prepare_frames(folder, 70, 100, colour, 50, finished=False)
+    empty = prepare_frames(folder, 0, 100, colour, 100, finished=False, frame_rate=16)
+    early = prepare_frames(folder, 69, 100, colour, 100, finished=False, frame_rate=16)
+    late = prepare_frames(folder, 70, 100, colour, 100, finished=False, frame_rate=16)
+    small = prepare_frames(folder, 70, 100, colour, 50, finished=False, frame_rate=16)
 
     assert tuple(early[0][42, 22, :3]) == colour
     assert np.array_equal(early[0][26, 22], empty[0][26, 22])
@@ -191,7 +192,7 @@ def test_toolpath_follows_axes_at_constant_layer_height() -> None:
     )
     lens = camera(roads)
     poses = motion(roads, np.array([10, 20, 30, 40, 50], dtype=np.uint64), lens)
-    path = toolpath(poses, 10, 49)
+    path = toolpath(poses, 10, 49, frame_rate=16)
     view = lens.view
 
     rails = {
@@ -210,8 +211,68 @@ def test_toolpath_follows_axes_at_constant_layer_height() -> None:
         assert abs(tip[0] - (deposit[0] - round(view.yx * y))) <= 1
         assert abs(tip[1] - (deposit[1] - round(view.yy * y))) <= 1
 
-    raised = toolpath(poses, 49, 50)[-1][1]
+    raised = toolpath(poses, 49, 50, frame_rate=16)[-1][1]
     assert view.point(-POST, 0, raised[2] + 6)[1] < left[1]
+
+
+def test_frame_rate_applies_to_next_confirmed_interval(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep each motion interval on time across MQTT frame rate changes.
+
+    Args:
+        tmp_path: Temporary directory for the current print.
+        monkeypatch: Local clock, content registry and preview directory.
+    """
+    now = 0.0
+    monkeypatch.setattr(current_print, "monotonic", lambda: now)
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "b" * 32 + "-test"
+    build_assets(tmp_path / run)
+    preview = CurrentPrint()
+    rate = preview.settings["frame_rate"]
+    rate.matrix = Mock()
+    lease = {"run": run, "phase": "ready", "size": 100, "expires": time() + 90}
+
+    def advance(position: int) -> current_print.Playback:
+        """Load the newly confirmed interval and wait for its prepared frames.
+
+        Args:
+            position: The latest confirmed file offset.
+
+        Returns:
+            Playback for the interval that ends at this offset.
+        """
+        preview.receive({**lease, "position": position})
+        assert preview._refresh is not None
+        preview._refresh.join(timeout=3)
+        assert preview._playback is not None
+
+        return preview._playback
+
+    advance(20)
+    rate.on_message(1)
+    slow = advance(50)
+    assert len(slow.frames) == ACTIVE_POLL
+    now = 1.5
+    assert slow.frame() is slow.frames[1]
+
+    rate.on_message(60)
+    assert preview._playback is slow
+    assert slow.frame() is slow.frames[1]
+    now = ACTIVE_POLL
+    assert slow.frame() is slow.frames[-1]
+
+    fast = advance(70)
+    assert len(fast.frames) == 60 * ACTIVE_POLL
+    now += 1.5
+    assert fast.frame() is fast.frames[90]
+    now += 1.5
+    assert fast.frame() is fast.frames[-1]
+
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
 
 
 def test_pause_interrupt_resume_and_park(
@@ -319,6 +380,7 @@ def test_cancelled_decode_cannot_restore_old_frames(
         size: int,
         *,
         finished: bool,
+        frame_rate: int,
         previous_position: int | None,
     ) -> tuple[NDArray[np.uint8], ...]:
         """Hold a valid decoded asset until its owning run has ended.
@@ -330,6 +392,7 @@ def test_cancelled_decode_cannot_restore_old_frames(
             colour: Desired model RGB colour.
             size: Selected percentage of the panel.
             finished: Whether to park and turn the finished print.
+            frame_rate: Requested number of frames per second during printing.
             previous_position: Start of the confirmed interval.
 
         Returns:
@@ -342,6 +405,7 @@ def test_cancelled_decode_cannot_restore_old_frames(
             colour,
             size,
             finished=finished,
+            frame_rate=frame_rate,
             previous_position=previous_position,
         )
         entered.set()
