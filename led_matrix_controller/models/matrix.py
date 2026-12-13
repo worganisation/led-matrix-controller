@@ -849,6 +849,7 @@ class Matrix:
             ] = content_array
 
             content = self.current_content
+            override: tuple[int, NDArray[np.bool_]] | None
             if isinstance(content, Clock) and content.independent_brightness:
                 override = content.brightness, content.pixels != 0
             elif isinstance(content, Combination):
