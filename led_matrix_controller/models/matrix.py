@@ -563,7 +563,7 @@ class Matrix:
             for _ in teardown_gen:
                 reason = self.current_content.stop_reason
                 if reason in {StopType.PRIORITY, StopType.COMBINED} or (
-                    reason is StopType.CANCEL and not self._content_queue.empty()
+                    reason in {None, StopType.CANCEL} and not self._content_queue.empty()
                 ):
                     break
 
