@@ -11,16 +11,40 @@ import numpy as np
 import pytest
 from content import Clock, Combination, RainingGrid, base, current_print
 from content.base import StopType
-from content.current_print import CurrentPrint, decode_frames
+from content.current_print import CurrentPrint
 from content.print_progress import PrintProgress
 from content.raining_grid import State
 from models.matrix import Matrix
-from PIL import Image
+from print_preview.bed import AMBER, GREEN, prepare_frames
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from content.base import GridView
+    from numpy.typing import NDArray
+
+
+def build_assets(directory: Path) -> None:
+    """Write two overlapping stages and two orientations for playback tests.
+
+    Args:
+        directory: Temporary asset directory owned by one run.
+    """
+    directory.mkdir()
+    stages = np.zeros(
+        3,
+        dtype=[
+            ("offset", "u8"),
+            ("shade", "u1", (64, 64)),
+            ("back", "u1"),
+        ],
+    )
+    stages["offset"] = [0, 20, 70]
+    stages["back"] = 30
+    stages["shade"][1:, 38:48, 16:48] = 171
+    stages["shade"][2, 20:38, 16:32] = 171
+    np.save(directory / "build.npy", stages)
+    final = stages["shade"][2]
+    np.save(directory / "turn.npy", np.stack([final, np.fliplr(final)]))
 
 
 def test_finished_print_releases_clock_and_expires_on_reselection(
@@ -39,8 +63,8 @@ def test_finished_print_releases_clock_and_expires_on_reselection(
     clock = Clock(priority=15)
     run = "a" * 32 + "-print"
     directory = tmp_path / run
-    directory.mkdir()
-    Image.new("RGB", (64, 64), "red").save(directory / "thumbnail.png")
+    build_assets(directory)
+    preview._rgb("255,0,0")
     queued = Event()
 
     def queue(priority: float | None) -> None:
@@ -71,12 +95,15 @@ def test_finished_print_releases_clock_and_expires_on_reselection(
 
     preview.receive({
         "run": run,
-        "phase": "thumbnail",
+        "phase": "ready",
+        "position": 50,
+        "size": 100,
         "expires": time() + 90,
-        "completion": 50,
+        "completion": 85,
     })
     assert queued.wait(3)
-    combo = Combination(content=(preview, clock, bar), priority=4)
+    scheduler.request_content.assert_called_with({"id": bar.id, "priority": None})
+    combo = Combination(content=(preview, clock), priority=4)
     frames = iter(combo)
     next(frames)
     clock_pixels = np.any(clock.get_content() != (0, 0, 0, 0), axis=-1)
@@ -84,9 +111,12 @@ def test_finished_print_releases_clock_and_expires_on_reselection(
     clock_area = combo.pixels[y : y + clock.height, x : x + clock.width]
     assert clock_pixels.any()
     assert np.array_equal(clock_area[clock_pixels], clock.get_content()[clock_pixels])
-    assert tuple(combo.pixels[-2, -1]) == (255, 0, 0, 255)
-    assert np.array_equal(combo.pixels[-1], bar.get_content()[0])
-    assert np.count_nonzero(combo.pixels[-1, :, 0] == 101) == 32
+    assert tuple(combo.pixels[42, 24]) == (255, 0, 0, 255)
+    assert np.count_nonzero(np.all(combo.pixels[56, :, :3] == AMBER, axis=1)) == 24
+
+    preview._power("OFF")
+    scheduler.request_content.assert_called_with({"id": bar.id, "priority": 4})
+    assert np.count_nonzero(bar.get_content()[0, :, 0] == 101) == 54
 
     preview.receive({"run": "", "phase": "idle", "expires": 0})
     list(frames)
@@ -120,21 +150,98 @@ def test_progress_visibility_during_a_print(monkeypatch: pytest.MonkeyPatch) -> 
     assert np.count_nonzero(bar.get_content()[0, :, 0] == 101) == 48
 
 
-def test_decode_centres_the_palette_and_preserves_timing(tmp_path: Path) -> None:
-    """A half-size render keeps both aspect and animation timing when recoloured.
+def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
+    """Select the last completed extrusion and apply the filament tint and scale.
+
+    Args:
+        tmp_path: Isolated asset directory.
+    """
+    folder = tmp_path / "stages"
+    build_assets(folder)
+    colour = (255, 128, 0)
+    early = prepare_frames(folder, 69, 0.69, colour, 100, finished=False)
+    late = prepare_frames(folder, 70, 0.70, colour, 100, finished=False)
+    small = prepare_frames(folder, 70, 0.70, colour, 50, finished=False)
+
+    assert tuple(early[0][42, 22, :3]) == colour
+    assert np.array_equal(early[0][26, 22], early[0][26, 10])
+    assert tuple(late[0][26, 22, :3]) == colour
+    assert tuple(small[0][30, 27, :3]) == colour
+    assert tuple(small[0][0, 0]) == (0, 0, 0, 255)
+
+
+def test_pause_interrupt_resume_and_park(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Freeze a sweep and pick up the latest deposit when a notification ends.
 
     Args:
         tmp_path: Isolated runtime directory.
+        monkeypatch: Local clock, content registry and run assets.
     """
-    path = tmp_path / "ready.gif"
-    first = Image.new("L", (64, 64), 255)
-    second = Image.new("L", (64, 64), 128)
-    first.save(path, save_all=True, append_images=[second], duration=[100, 200], loop=0)
-    frames, deadlines = decode_frames(path, 50, (255, 128, 0))
-    assert deadlines == (100, 300)
-    assert tuple(frames[0][16, 16]) == (255, 128, 0, 255)
-    assert tuple(frames[1][47, 47]) == (128, 64, 0, 255)
-    assert np.count_nonzero(frames[0][:, :, 0]) == 32 * 32
+    now = 0.0
+    monkeypatch.setattr(current_print, "monotonic", lambda: now)
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "c" * 32 + "-test"
+    build_assets(tmp_path / run)
+    preview = CurrentPrint()
+    queue = Mock()
+    preview.attach(Mock(), queue, Mock())
+    lease = {
+        "run": run,
+        "phase": "ready",
+        "size": 100,
+        "position": 30,
+        "expires": time() + 90,
+    }
+
+    def display() -> NDArray[np.int_]:
+        """Wait for the off-thread load and read a panel tick.
+
+        Returns:
+            A copy of the frame presented to the compositor.
+        """
+        if preview._refresh:
+            preview._refresh.join(timeout=3)
+
+        next(iter(preview))
+        return preview.get_content().copy()
+
+    preview.receive(lease)
+    initial = display()
+    now = 0.3
+    preview.receive({**lease, "paused": True})
+    paused = display()
+    assert np.any(initial != paused)
+    now = 14
+    assert np.array_equal(display(), paused)
+
+    preview.stop(StopType.PRIORITY, reset_priority=False)
+    preview.receive({**lease, "position": 100})
+    now += 1
+    resumed = display()
+    assert tuple(resumed[26, 22, :3]) == current_print.MINT
+    assert tuple(resumed[56, 55, :3]) == AMBER
+    queue.assert_called_once_with(4)
+
+    preview.receive({**lease, "phase": "finished", "position": 100})
+    assert tuple(display()[56, 55, :3]) == GREEN
+    now += 1
+    first = display()
+    now += 0.15
+    second = display()
+    assert tuple(first[26, 22, :3]) == current_print.MINT
+    assert tuple(second[26, 42, :3]) == current_print.MINT
+    assert tuple(second[56, 55, :3]) == GREEN
+
+    preview.receive({**lease, "run": "d" * 32 + "-other", "phase": "idle"})
+    queue.assert_called_with(None)
+    with pytest.raises(StopIteration):
+        next(iter(preview))
+
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
 
 
 def test_cancelled_decode_cannot_restore_old_frames(
@@ -151,35 +258,47 @@ def test_cancelled_decode_cannot_restore_old_frames(
     monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
     run = "f" * 32 + "-previous"
     directory = tmp_path / run
-    directory.mkdir()
-    Image.new("RGB", (64, 64), "green").save(directory / "thumbnail.png")
+    build_assets(directory)
     entered = Event()
     release = Event()
 
     def slow_decode(
         path: Path,
-        size: int,
+        position: int,
+        fraction: float,
         colour: tuple[int, int, int],
-    ) -> tuple[tuple[GridView, ...], tuple[int, ...]]:
+        size: int,
+        *,
+        finished: bool,
+    ) -> tuple[NDArray[np.uint8], ...]:
         """Hold a valid decoded asset until its owning run has ended.
 
         Args:
-            path: Local preview asset.
-            size: Selected percentage of the panel.
+            path: Run's preview directory.
+            position: Confirmed file offset.
+            fraction: File progress fraction.
             colour: Desired model RGB colour.
+            size: Selected percentage of the panel.
+            finished: Whether to park and turn the finished print.
 
         Returns:
-            The decoded frames and their cumulative deadlines.
+            Frames awaiting publication.
         """
-        result = decode_frames(path, size, colour)
+        result = prepare_frames(path, position, fraction, colour, size, finished=finished)
         entered.set()
         assert release.wait(3)
         return result
 
-    monkeypatch.setattr(current_print, "decode_frames", slow_decode)
+    monkeypatch.setattr(current_print, "prepare_frames", slow_decode)
     preview = CurrentPrint()
     preview.attach(Mock(), Mock(), Mock())
-    preview.receive({"run": run, "phase": "thumbnail", "expires": time() + 90})
+    preview.receive({
+        "run": run,
+        "phase": "ready",
+        "position": 50,
+        "size": 100,
+        "expires": time() + 90,
+    })
     try:
         assert entered.wait(3)
         preview.receive({"run": "", "phase": "idle", "expires": 0})
