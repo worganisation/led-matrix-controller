@@ -808,7 +808,11 @@ class Matrix:
         return canvas
 
     def register_content(self, *content: ContentBase[Any]) -> None:
-        """Add content to the matrix."""
+        """Register content and subscribe to its external controls.
+
+        Args:
+            *content: Display items managed by this matrix.
+        """
         for c in content:
             c.validate_setup()
 
@@ -825,6 +829,11 @@ class Matrix:
 
             if hasattr(c, "settings"):
                 for setting in c.settings.values():
+                    # Only the scheduler owns membership. The audio worker consumes
+                    # the retained snapshot, which can lag the next transition.
+                    if isinstance(c, Combination) and setting.slug == "content":
+                        continue
+
                     self.mqtt_client.add_topic_callback(
                         setting.mqtt_topic,
                         setting.on_message,
