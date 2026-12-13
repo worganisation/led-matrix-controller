@@ -300,7 +300,7 @@ def _alien(
 
 @cache
 def load_dance_sheet() -> Image.Image:
-    """Decode and cache the transparent poses for Egyptian, Thriller, YMCA and the Dab.
+    """Decode and cache the transparent poses for the four-beat alien routines.
 
     Returns:
         One row per beat, with four consecutive rows for each routine.
