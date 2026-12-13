@@ -16,15 +16,17 @@ from content.print_progress import PrintProgress
 from content.raining_grid import State
 from models.matrix import Matrix
 from print_preview import bed
-from print_preview.bed import AMBER, GREEN, POST, prepare_frames, toolpath
+from print_preview.bed import AMBER, GREEN, POST, prepare_frames
 from print_preview.protocol import ACTIVE_POLL
 from print_preview.render import Projection, camera, motion
+from print_preview.timeline import LOOKAHEAD, follow, toolpath
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from numpy.typing import NDArray
     from PIL.Image import Image
+    from print_preview.timeline import Timeline
 
 
 def build_assets(directory: Path) -> None:
@@ -48,8 +50,8 @@ def build_assets(directory: Path) -> None:
     stages["shade"][2, 20:38, 16:32] = 171
     np.save(directory / "build.npy", stages)
     poses = np.array(
-        [(20, (-0.6, 0, 1)), (50, (0.6, 0, 1)), (70, (0.7, 0, 2))],
-        dtype=[("offset", "u8"), ("xyz", "f4", 3)],
+        [(20, 1.0, (-0.6, 0, 1)), (50, 4.0, (0.6, 0, 1)), (70, 7.0, (0.7, 0, 2))],
+        dtype=[("offset", "u8"), ("seconds", "f8"), ("xyz", "f4", 3)],
     )
     np.save(directory / "motion.npy", poses)
     final = stages["shade"][2]
@@ -168,10 +170,10 @@ def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
     folder = tmp_path / "stages"
     build_assets(folder)
     colour = (255, 128, 0)
-    empty = prepare_frames(folder, 0, 100, colour, 100, finished=False, frame_rate=16)
-    early = prepare_frames(folder, 69, 100, colour, 100, finished=False, frame_rate=16)
-    late = prepare_frames(folder, 70, 100, colour, 100, finished=False, frame_rate=16)
-    small = prepare_frames(folder, 70, 100, colour, 50, finished=False, frame_rate=16)
+    empty, _ = prepare_frames(folder, 0, 100, colour, 100, finished=False, frame_rate=16)
+    early, _ = prepare_frames(folder, 69, 100, colour, 100, finished=False, frame_rate=16)
+    late, _ = prepare_frames(folder, 70, 100, colour, 100, finished=False, frame_rate=16)
+    small, _ = prepare_frames(folder, 70, 100, colour, 50, finished=False, frame_rate=16)
 
     assert tuple(early[0][42, 22, :3]) == colour
     assert np.array_equal(early[0][26, 22], empty[0][26, 22])
@@ -193,8 +195,9 @@ def test_toolpath_follows_axes_at_constant_layer_height() -> None:
         dtype=np.float32,
     )
     lens = camera(roads)
-    poses = motion(roads, np.array([10, 20, 30, 40, 50], dtype=np.uint64), lens)
-    path = toolpath(poses, 10, 49, frame_rate=16)
+    times = np.column_stack((np.arange(5.0), np.arange(1.0, 6.0)))
+    poses = motion(roads, np.array([10, 20, 30, 40, 50], dtype=np.uint64), times, lens)
+    path = toolpath(poses, np.linspace(1, 4, 48))
     view = lens.view
 
     rails = {
@@ -213,7 +216,7 @@ def test_toolpath_follows_axes_at_constant_layer_height() -> None:
         assert abs(tip[0] - (deposit[0] - round(view.yx * y))) <= 1
         assert abs(tip[1] - (deposit[1] - round(view.yy * y))) <= 1
 
-    raised = toolpath(poses, 49, 50, frame_rate=16)[-1][1]
+    raised = toolpath(poses, np.linspace(4, 5, 16))[-1][1]
     assert view.point(-POST, 0, raised[2] + 6)[1] < left[1]
 
 
@@ -232,9 +235,11 @@ def test_long_print_keeps_the_turn_between_infill_passes() -> None:
         (18_000, 1),
     )
     offsets = np.arange(32, len(roads) * 32 + 1, 32, dtype=np.uint64)
-    poses = motion(roads, offsets, camera(roads))
+    seconds = np.arange(len(roads) + 1, dtype=float)
+    times = np.column_stack((seconds[:-1], seconds[1:]))
+    poses = motion(roads, offsets, times, camera(roads))
     start, stop = int(offsets[-3]), int(offsets[-2])
-    path = toolpath(poses, start, stop, frame_rate=60)
+    path = toolpath(poses, np.linspace(seconds[-3], seconds[-2], 60))
 
     assert path[0][0] == start
     assert path[-1][0] == stop
@@ -242,11 +247,69 @@ def test_long_print_keeps_the_turn_between_infill_passes() -> None:
     assert path[-1][1][0] < -0.9
 
 
-def test_frame_rate_applies_to_next_confirmed_interval(
+def test_advance_and_reuse_across_delayed_reports(tmp_path: Path) -> None:
+    """Keep one clock across late, early and missing progress confirmations.
+
+    Args:
+        tmp_path: Isolated runtime directory.
+    """
+    directory = tmp_path / "smooth"
+    build_assets(directory)
+    moves = np.load(directory / "motion.npy")
+    path = np.tile(moves, 10)
+    path["offset"] = np.arange(10, 310, 10)
+    path["seconds"] = np.arange(1, 31)
+    np.save(directory / "motion.npy", path)
+    frames, first = prepare_frames(
+        directory,
+        10,
+        10000,
+        current_print.MINT,
+        100,
+        finished=False,
+        frame_rate=60,
+    )
+    assert first is not None
+    assert len(frames) == 60 * LOOKAHEAD + 1
+    assert np.any(frames[0] != frames[first.index(1.5)])
+    assert first.index(4) == 240
+    assert first.index(60) == len(frames) - 1
+
+    extended, second = prepare_frames(
+        directory,
+        40,
+        10000,
+        current_print.MINT,
+        100,
+        finished=False,
+        frame_rate=60,
+        previous=first,
+        elapsed=4,
+        cached=frames,
+    )
+    assert second is not None
+    assert second.start == first.cursor(4)
+    assert 0.95 <= second.speed < 1
+    assert extended[0] is frames[240]
+    assert extended[300] is frames[-1]
+    assert len(extended) == len(frames)
+
+    # The old clock keeps running for another 700 ms while the renderer works.
+    now = 4.7
+    started = second.aligned_start(first, now, now, 4)
+    assert second.cursor(now - started) == pytest.approx(first.cursor(now))
+    assert extended[second.index(now - started)] is frames[first.index(now)]
+
+    third = follow(9, second, 2, 60, 30)
+    assert third.start == second.cursor(2)
+    assert second.speed < third.speed <= second.speed + 0.05
+
+
+def test_frame_rate_applies_to_next_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Keep each motion interval on time across MQTT frame rate changes.
+    """Keep the ahead-of-time motion continuous across MQTT frame rate changes.
 
     Args:
         tmp_path: Temporary directory for the current print.
@@ -264,13 +327,13 @@ def test_frame_rate_applies_to_next_confirmed_interval(
     lease = {"run": run, "phase": "ready", "size": 100, "expires": time() + 90}
 
     def advance(position: int) -> current_print.Playback:
-        """Load the newly confirmed interval and wait for its prepared frames.
+        """Load a new window and wait for it to be ready.
 
         Args:
             position: The latest confirmed file offset.
 
         Returns:
-            Playback for the interval that ends at this offset.
+            Playback for the window anchored at this report.
         """
         preview.receive({**lease, "position": position})
         assert preview._refresh is not None
@@ -279,10 +342,9 @@ def test_frame_rate_applies_to_next_confirmed_interval(
 
         return preview._playback
 
-    advance(20)
     rate.on_message(1)
-    slow = advance(50)
-    assert len(slow.frames) == ACTIVE_POLL
+    slow = advance(20)
+    assert len(slow.frames) == 7
     now = 1.5
     assert slow.frame() is slow.frames[1]
 
@@ -290,10 +352,10 @@ def test_frame_rate_applies_to_next_confirmed_interval(
     assert preview._playback is slow
     assert slow.frame() is slow.frames[1]
     now = ACTIVE_POLL
-    assert slow.frame() is slow.frames[-1]
+    assert slow.frame() is slow.frames[3]
 
-    fast = advance(70)
-    assert len(fast.frames) == 60 * ACTIVE_POLL
+    fast = advance(50)
+    assert len(fast.frames) == 60 * ACTIVE_POLL + 1
     assert 1 < len({id(frame) for frame in fast.frames}) < len(fast.frames)
     assert tuple(fast.frames[-1][26, 22, :3]) == current_print.MINT
     now += 1.5
@@ -458,11 +520,9 @@ def test_pause_interrupt_resume_and_park(
         next(iter(preview))
         return preview.get_content().copy()
 
-    preview.receive({**lease, "position": 30})
-    display()
     preview.receive(lease)
     initial = display()
-    now = 0.6
+    now += 0.6
     preview.receive({**lease, "paused": True})
     paused = display()
     assert np.any(initial != paused)
@@ -498,7 +558,7 @@ def test_pause_interrupt_resume_and_park(
     preview.receive({"run": "", "phase": "idle", "expires": 0})
 
 
-def test_slow_batch_advances_then_catches_up(
+def test_slow_window_advances_then_catches_up(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -506,8 +566,10 @@ def test_slow_batch_advances_then_catches_up(
 
     Args:
         tmp_path: Isolated preview directory.
-        monkeypatch: Local content registry, runtime path and rendering delay.
+        monkeypatch: Local content registry, clock, runtime path and rendering delay.
     """
+    now = 0.0
+    monkeypatch.setattr(current_print, "monotonic", lambda: now)
     monkeypatch.setattr(base, "_CONTENT_STORE", {})
     monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
     run = "d" * 32 + "-slow"
@@ -520,13 +582,11 @@ def test_slow_batch_advances_then_catches_up(
     initial = preview._playback
     assert initial is not None
 
-    entered = Event()
-    release = Event()
-    catch_up = Event()
+    entered, release, catch_up = Event(), Event(), Event()
     fit = bed.fit
 
     def delayed_fit(image: Image, size: int) -> NDArray[np.uint8]:
-        """Hold the batch until two more position reports have arrived.
+        """Hold the window until two more position reports have arrived.
 
         Args:
             image: Composed scene.
@@ -541,10 +601,12 @@ def test_slow_batch_advances_then_catches_up(
         return fit(image, size)
 
     monkeypatch.setattr(bed, "fit", delayed_fit)
+    now = 3.0
     preview.receive({**lease, "position": 50})
     first = preview._refresh
     try:
         assert entered.wait(3)
+        now += 1
         preview.receive({**lease, "position": 60})
         preview.receive({**lease, "position": 70})
     finally:
@@ -552,10 +614,10 @@ def test_slow_batch_advances_then_catches_up(
 
     first.join(timeout=3)
     try:
-        moving = preview._playback
-        assert moving is not None
+        assert (moving := preview._playback) is not None
         assert moving is not initial
-        assert len(moving.frames) == 60 * ACTIVE_POLL
+        assert len(moving.frames) == 60 * ACTIVE_POLL + 1
+        assert moving.frame() is moving.frames[60]
         assert np.any(moving.frames[0] != moving.frames[-1])
         latest = preview._refresh
         assert latest is not None
@@ -563,8 +625,7 @@ def test_slow_batch_advances_then_catches_up(
         catch_up.set()
 
     latest.join(timeout=3)
-    complete = preview._playback
-    assert complete is not None
+    assert (complete := preview._playback) is not None
     assert tuple(complete.frames[-1][26, 22, :3]) == current_print.MINT
     assert tuple(complete.frames[-1][60, 41, :3]) == AMBER
     preview.receive({"run": "", "phase": "idle", "expires": 0})
@@ -597,8 +658,10 @@ def test_cancelled_decode_cannot_restore_old_frames(
         *,
         finished: bool,
         frame_rate: int,
-        previous_position: int | None,
-    ) -> tuple[NDArray[np.uint8], ...]:
+        previous: Timeline | None,
+        elapsed: float,
+        cached: tuple[NDArray[np.uint8], ...],
+    ) -> tuple[tuple[NDArray[np.uint8], ...], Timeline | None]:
         """Hold a valid decoded asset until its owning run has ended.
 
         Args:
@@ -609,7 +672,9 @@ def test_cancelled_decode_cannot_restore_old_frames(
             size: Selected percentage of the panel.
             finished: Whether to park and turn the finished print.
             frame_rate: Requested number of frames per second during printing.
-            previous_position: Start of the confirmed interval.
+            previous: Playback clock for this run.
+            elapsed: Seconds since that window began.
+            cached: Reusable panel pixels.
 
         Returns:
             Frames awaiting publication.
@@ -622,7 +687,9 @@ def test_cancelled_decode_cannot_restore_old_frames(
             size,
             finished=finished,
             frame_rate=frame_rate,
-            previous_position=previous_position,
+            previous=previous,
+            elapsed=elapsed,
+            cached=cached,
         )
         entered.set()
         assert release.wait(3)

@@ -17,7 +17,7 @@ from PIL import Image
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
-MOTION_WORD = re.compile(r"([XYZE])\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))")
+MOTION_WORD = re.compile(r"([XYZEF])\s*([-+]?(?:\d+(?:\.\d*)?|\.\d+))")
 MODEL_ROLES = {
     "External perimeter",
     "Overhang perimeter",
@@ -36,14 +36,40 @@ FRAME_COUNT = 80
 FRAME_DURATION_MS = 100
 
 
-def read_print(gcode: Path) -> tuple[NDArray[np.float32], NDArray[np.uint64]]:  # ruff: ignore[complex-structure, too-many-branches, too-many-locals] — G-code modes carry between motion instructions.
+def move_seconds(
+    start: list[float],
+    end: list[float],
+    extrusion: float,
+    feed: float,
+) -> float:
+    """Estimate the duration of a linear move or an extruder-only retraction.
+
+    Args:
+        start: Previous XYZ coordinates in millimetres.
+        end: Target XYZ coordinates in millimetres.
+        extrusion: Signed movement of the extruder drive in millimetres.
+        feed: Active G-code feed rate in millimetres per minute.
+
+    Returns:
+        Nominal travel time in seconds, or zero before a feed rate is set.
+    """
+    if feed <= 0:
+        return 0.0
+
+    distance = math.dist(start, end) or abs(extrusion)
+    return 60 * distance / feed
+
+
+def read_print(  # ruff: ignore[complex-structure, too-many-locals] — G-code modes carry between motion instructions.
+    gcode: Path,
+) -> tuple[NDArray[np.float32], NDArray[np.uint64], NDArray[np.float64]]:
     """Read deposited model paths.
 
     Args:
         gcode: Path to UTF-8 PrusaSlicer G-code using linear moves.
 
     Returns:
-        Rows of start XYZ, end XYZ, bead width and layer height, and their end byte offsets.
+        Segment geometry, end byte offsets and nominal start and end times in seconds.
 
     Raises:
         OSError: The job file cannot be read.
@@ -51,6 +77,8 @@ def read_print(gcode: Path) -> tuple[NDArray[np.float32], NDArray[np.uint64]]:  
     """  # ruff: ignore[docstring-extraneous-exception] — Opening the G-code can raise OSError.
     roads = array("f")
     offsets = array("Q")
+    times = array("d")
+    elapsed = feed = 0.0
     offset = 0
     position = [0.0, 0.0, 0.0]
     extruder = 0.0
@@ -95,23 +123,33 @@ def read_print(gcode: Path) -> tuple[NDArray[np.float32], NDArray[np.uint64]]:  
                     axes[axis] + old * relative_position if axis in axes else old
                     for axis, old in zip("XYZ", position, strict=True)
                 ]
-                if "E" in axes:
-                    new_extruder = axes["E"] + extruder * relative_extrusion
-                    if (
-                        role in MODEL_ROLES
-                        and new_extruder > extruder
-                        and position[:2] != endpoint[:2]
-                    ):
-                        roads.extend((*position, *endpoint, width, height))
-                        offsets.append(offset)
-                    extruder = new_extruder
+                new_extruder = (
+                    axes["E"] + extruder * relative_extrusion if "E" in axes else extruder
+                )
+                feed = axes.get("F", feed)
+                start = elapsed
+                elapsed += move_seconds(position, endpoint, new_extruder - extruder, feed)
+
+                if (
+                    role in MODEL_ROLES
+                    and new_extruder > extruder
+                    and position[:2] != endpoint[:2]
+                ):
+                    roads.extend((*position, *endpoint, width, height))
+                    offsets.append(offset)
+                    times.extend((start, elapsed))
 
                 position = endpoint
+                extruder = new_extruder
 
     if not roads:
         raise ValueError(f"{gcode.name} has no supported model extrusion.")
 
-    return np.asarray(roads).reshape(-1, 8), np.asarray(offsets, dtype=np.uint64)
+    return (
+        np.asarray(roads).reshape(-1, 8),
+        np.asarray(offsets, dtype=np.uint64),
+        np.asarray(times).reshape(-1, 2),
+    )
 
 
 class Projection(NamedTuple):
@@ -201,25 +239,40 @@ def camera(roads: NDArray[np.float32]) -> Camera:
 def motion(
     roads: NDArray[np.float32],
     offsets: NDArray[np.uint64],
+    times: NDArray[np.float64],
     lens: Camera,
 ) -> NDArray[np.void]:
-    """Index real extrusion endpoints separately from the less frequent model images.
+    """Index timed extrusion endpoints and the starts of disconnected passes.
 
     Args:
         roads: Model segments in deposition order.
         offsets: End byte position of each segment.
+        times: Nominal start and end times from feed rates and move lengths.
         lens: Camera shared with the native render.
 
     Returns:
-        One file position, normalised X/Y and projected Z lift per extrusion.
+        File offsets, planned seconds, normalised X/Y and projected Z lift.
     """
-    # A short turn can sit between two long passes. Keep both ends of every pass.
-    poses = np.empty(len(roads), dtype=[("offset", "u8"), ("xyz", "f4", 3)])
-    poses["offset"] = offsets
-    poses["xyz"][:, :2] = (roads[:, 3:5] - lens.center[:2]) / lens.radius
-    poses["xyz"][:, 2] = (
-        (roads[:, 5] - lens.floor) * lens.scale * math.cos(lens.elevation)
+    # A travel gap ends at the start of the next pass, before its extrusion.
+    gaps = np.flatnonzero(times[1:, 0] > times[:-1, 1]) + 1
+    poses = np.empty(
+        len(roads) + len(gaps),
+        dtype=[("offset", "u8"), ("seconds", "f8"), ("xyz", "f4", 3)],
     )
+    ends = np.ones(len(poses), dtype=bool)
+    starts = gaps + np.arange(len(gaps))
+    ends[starts] = False
+    poses["offset"][ends] = offsets
+    poses["seconds"][ends] = times[:, 1]
+    poses["xyz"][ends] = roads[:, 3:6]
+    poses["offset"][starts] = offsets[gaps] - 1
+    poses["seconds"][starts] = times[gaps, 0]
+    poses["xyz"][starts] = roads[gaps, :3]
+
+    poses["xyz"][:, :2] -= lens.center[:2]
+    poses["xyz"][:, :2] /= lens.radius
+    poses["xyz"][:, 2] -= lens.floor
+    poses["xyz"][:, 2] *= lens.scale * math.cos(lens.elevation)
 
     return poses
 
@@ -235,7 +288,7 @@ def render(gcode: Path, output: Path) -> None:
         ValueError: The print contains unsupported paths or no visible extrusion.
         OSError: The native rasterizer, input file or output path is unavailable.
     """
-    roads, offsets = read_print(gcode)
+    roads, offsets, times = read_print(gcode)
     try:
         rasterizer = ctypes.CDLL(str(Path(__file__).with_name("raster.so")))
     except OSError as exc:
@@ -259,7 +312,7 @@ def render(gcode: Path, output: Path) -> None:
     rasterizer.render.restype = None
 
     lens = camera(roads)
-    np.save(output.with_name("motion.npy"), motion(roads, offsets, lens))
+    np.save(output.with_name("motion.npy"), motion(roads, offsets, times, lens))
     depth = np.full((SIDE, SIDE), -np.inf, dtype=np.float32)
     shades = np.zeros((SIDE, SIDE), dtype=np.uint8)
 

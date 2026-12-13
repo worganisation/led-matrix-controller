@@ -17,14 +17,15 @@ import numpy as np
 from content.base import GridView, StopType
 from content.dynamic_content import DynamicContent
 from content.setting import ParameterSetting
-from print_preview.bed import PARK_FRAMES, prepare_frames, spinning_frames
-from print_preview.protocol import ACTIVE_POLL, DIRECTORY, STATE_TOPIC
+from print_preview.bed import PARK_FRAMES, prepare_frames, spinning_frames, strip_width
+from print_preview.protocol import DIRECTORY, STATE_TOPIC
 from pydantic import BaseModel, Field, ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Generator
 
     from numpy.typing import NDArray
+    from print_preview.timeline import Timeline
     from utils.mqtt import MqttClient
 
 LOGGER = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ class Playback:
 
     frames: tuple[NDArray[np.uint8], ...]
     view: PrintView
-    finished: bool
+    timeline: Timeline | None
     started: float
     frozen: float | None = None
 
@@ -75,21 +76,30 @@ class Playback:
             self.started += monotonic() - self.frozen
             self.frozen = None
 
+    def elapsed(self, now: float) -> float:
+        """Read the active time since this window was requested.
+
+        Args:
+            now: Monotonic observation time.
+
+        Returns:
+            Seconds of playback excluding paused time.
+        """
+        return (self.frozen if self.frozen is not None else now) - self.started
+
     def frame(self) -> NDArray[np.uint8]:
-        """Play the selected orbit or advance through a confirmed movement interval.
+        """Play the selected orbit or sample the rolling print timeline.
 
         Returns:
             Ready-to-display panel pixels.
         """
         frames = self.frames
-        elapsed = (self.frozen if self.frozen is not None else monotonic()) - self.started
+        elapsed = self.elapsed(monotonic())
         if self.view is PrintView.SPINNING_MODEL:
             return frames[int(elapsed * len(frames) / MODEL_TURN_SECONDS) % len(frames)]
 
-        if not self.finished:
-            # Keep this interval on its original clock when the slider changes.
-            index = int(elapsed * len(frames) / ACTIVE_POLL)
-            return frames[min(index, len(frames) - 1)]
+        if self.timeline:
+            return frames[min(self.timeline.index(elapsed), len(frames) - 1)]
 
         index = int(elapsed * 10)
         if index >= PARK_FRAMES:
@@ -290,13 +300,16 @@ class CurrentPrint(DynamicContent):
                 self._progress(state.completion)
 
             if (
-                not self._playback
-                or not previous
-                or (state.phase, state.size) != (previous.phase, previous.size)
+                not previous
+                or (state.run, state.phase, state.size)
+                != (previous.run, previous.phase, previous.size)
+                or previous.expires <= time()
             ):
                 self._schedule()
-            elif state.position != previous.position:
+            elif state.position != previous.position or previous.paused != state.paused:
                 self._advance(previous.position, state)
+            elif not self._playback and not (self._refresh and self._refresh.is_alive()):
+                self._schedule()
 
     def _advance(self, start: int | None, state: PreviewState) -> None:
         """Keep one render in flight while the same job advances.
@@ -309,18 +322,16 @@ class CurrentPrint(DynamicContent):
             state.phase != "ready"
             or start is None
             or state.position is None
-            or not start < state.position <= (state.size or 0)
+            or not start <= state.position <= (state.size or 0)
         ):
             self._schedule()
             return
 
-        if self.view is PrintView.SPINNING_MODEL:
+        if self._playback and (self.view is PrintView.SPINNING_MODEL or state.paused):
             return
 
-        # The worker picks up the latest position after publishing its current batch.
-        if state.paused:
-            self._schedule()
-        elif not self._refresh or not self._refresh.is_alive():
+        # A running worker publishes its window before extending it to the latest report.
+        if not self._refresh or not self._refresh.is_alive():
             self._schedule(start)
 
     def _expire(self, state: PreviewState) -> None:
@@ -365,10 +376,10 @@ class CurrentPrint(DynamicContent):
                 self._schedule()
 
     def _schedule(self, previous_position: int | None = None) -> None:
-        """Coalesce changes and sample newly confirmed motion off the display loop.
+        """Coalesce changes and prepare upcoming motion off the display loop.
 
         Args:
-            previous_position: Start of the interval to animate on a progress update.
+            previous_position: Previous byte offset when reusing cached frames.
         """
         self._generation += 1
         if self._refresh:
@@ -391,7 +402,14 @@ class CurrentPrint(DynamicContent):
         self._refresh = Timer(
             0.08,
             self._load,
-            args=(state, self._generation, self.size, self._colour, previous_position),
+            args=(
+                state,
+                self._generation,
+                self.size,
+                self._colour,
+                previous_position,
+                monotonic(),
+            ),
         )
         self._refresh.daemon = True
         self._refresh.start()
@@ -403,6 +421,7 @@ class CurrentPrint(DynamicContent):
         size: int,
         colour: tuple[int, int, int],
         previous_position: int | None,
+        requested: float,
     ) -> None:
         """Decode a snapshot off-thread and swap it in if still requested.
 
@@ -411,7 +430,8 @@ class CurrentPrint(DynamicContent):
             generation: Decode request sequence used to discard late completions.
             size: Selected percentage of the panel.
             colour: Desired model RGB colour.
-            previous_position: Start of the new movement interval, when available.
+            previous_position: Previous byte offset when reusing cached frames.
+            requested: Monotonic time of the update, before rendering began.
         """
         if state.position is None or not state.size:
             return
@@ -419,11 +439,16 @@ class CurrentPrint(DynamicContent):
         directory = DIRECTORY / state.run
         view = self.view
         finished = state.phase == "finished"
+        timeline = None
+        playback = self._playback
         try:
             if view is PrintView.SPINNING_MODEL:
                 frames = spinning_frames(directory, colour, size)
             else:
-                frames = prepare_frames(
+                reusable = previous_position is not None and strip_width(
+                    previous_position / state.size,
+                ) == strip_width(state.position / state.size)
+                frames, timeline = prepare_frames(
                     directory,
                     state.position,
                     state.size,
@@ -431,7 +456,9 @@ class CurrentPrint(DynamicContent):
                     size,
                     finished=finished,
                     frame_rate=self.frame_rate,
-                    previous_position=previous_position if not finished else None,
+                    previous=playback.timeline if playback else None,
+                    elapsed=playback.elapsed(requested) if playback else 0.0,
+                    cached=playback.frames if playback and reusable else (),
                 )
         except (ValueError, OSError, IndexError, EOFError):
             LOGGER.warning("Cannot load print view %s", view)
@@ -449,26 +476,53 @@ class CurrentPrint(DynamicContent):
                 return
 
             self._refresh = None
-            previous = self._playback
-            spinning = view is PrintView.SPINNING_MODEL
+            self._show(self._state, frames, view, timeline, requested)
             if (
-                previous
-                and previous.view is view
-                and (spinning or (previous.finished and finished))
+                timeline
+                and not self._state.paused
+                and self._state.position != state.position
             ):
-                previous.frames = frames
-                return
-
-            self._playback = Playback(frames, view, finished, monotonic())
-            self._playback.set_paused(paused=self._state.paused)
-            if self._progress:
-                self._progress(self._state.completion if spinning else None)
-
-            if previous is None and self._queue:
-                self._queue(4)
-
-            if not spinning and self._state.position != state.position:
                 self._schedule(state.position)
+
+    def _show(
+        self,
+        state: PreviewState,
+        frames: tuple[NDArray[np.uint8], ...],
+        view: PrintView,
+        timeline: Timeline | None,
+        requested: float,
+    ) -> None:
+        """Hand prepared frames to the panel without resetting its active clock.
+
+        Args:
+            state: Latest confirmed lease for this run.
+            frames: Compositable pixels for the new window.
+            view: Selected presentation of the current job.
+            timeline: Motion clock, or None for a rotating view.
+            requested: Monotonic time at which rendering was requested.
+        """
+        previous = self._playback
+        if previous and previous.view is view and not previous.timeline and not timeline:
+            previous.frames = frames
+            return
+
+        now = monotonic()
+        started = requested if timeline else now
+        if timeline and previous and previous.timeline:
+            started = timeline.aligned_start(
+                previous.timeline,
+                previous.elapsed(now),
+                now,
+                requested,
+            )
+
+        self._playback = Playback(frames, view, timeline, started)
+        self._playback.set_paused(paused=state.paused)
+        if self._progress:
+            self._progress(state.completion if view is PrintView.SPINNING_MODEL else None)
+
+        if previous is None and self._queue:
+            self._queue(4)
 
     def refresh_content(self) -> Generator[None, None, None]:
         """Pick a prepared frame, retaining the job clock across interruptions.

@@ -8,20 +8,20 @@ from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageOps
-from print_preview.protocol import ACTIVE_POLL
 from print_preview.render import Projection
+from print_preview.timeline import PARKED, build_window, coordinates
 
 if TYPE_CHECKING:
     from pathlib import Path
 
     from numpy.typing import NDArray
+    from print_preview.timeline import Timeline
 
 PARK_FRAMES = 10
 AMBER = (252, 160, 55)
 GREEN = (46, 238, 166)
 BACKGROUND = (2, 3, 5)
 POST = 1.14
-PARKED = (0.94, 0.0, 5.0)
 
 Rail = tuple[tuple[int, int], tuple[int, int]]
 
@@ -54,6 +54,18 @@ def plate(view: Projection) -> Image.Image:
     return image
 
 
+def strip_width(fraction: float) -> int:
+    """Quantise confirmed file progress to the amber indicator.
+
+    Args:
+        fraction: Portion of the G-code read by OctoPrint.
+
+    Returns:
+        Number of illuminated pixels at full size.
+    """
+    return round(48 * fraction)
+
+
 def base(view: Projection, fraction: float, *, finished: bool) -> Image.Image:
     """Place the Y guides, fixed chassis and progress indicator under the plate.
 
@@ -80,7 +92,7 @@ def base(view: Projection, fraction: float, *, finished: bool) -> Image.Image:
         draw.line([(x, y + 1) for x, y in ends], "#202b3d")
 
     draw.line((8, 60, 55, 60), "#2c3947")
-    if width := round(48 * fraction):
+    if width := strip_width(fraction):
         draw.line((8, 60, 7 + width, 60), GREEN if finished else AMBER)
 
     return image
@@ -254,54 +266,6 @@ def fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
     return np.array(canvas)
 
 
-def toolpath(
-    motion: NDArray[np.void],
-    start: int | None,
-    stop: int,
-    *,
-    frame_rate: int,
-) -> list[tuple[int, tuple[float, float, float]]]:
-    """Resample only the deposition moves between two confirmed file positions.
-
-    Args:
-        motion: Byte-indexed nozzle coordinates for this job.
-        start: Previous confirmed position, or None on first display.
-        stop: Latest confirmed position.
-        frame_rate: Motion samples per second for this interval.
-
-    Returns:
-        Ordered file offsets and poses for one pass, holding the endpoint on stalls.
-    """
-    offsets = motion["offset"]
-    last = int(np.searchsorted(offsets, stop, side="right")) - 1
-    if last < 0:
-        return [(stop, PARKED)]
-
-    first = (
-        last
-        if start is None
-        else max(0, int(np.searchsorted(offsets, start, side="right")) - 1)
-    )
-    if first >= last:
-        x, y, lift = motion["xyz"][last]
-        return [(stop, (float(x), float(y), float(lift)))]
-
-    # Sample by distance so that a long straight extrusion moves smoothly, too.
-    points = motion["xyz"][first : last + 1]
-    distance = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
-    lengths = np.concatenate(([0.0], np.cumsum(distance, dtype=float)))
-    ticks = np.linspace(0, lengths[-1], frame_rate * ACTIVE_POLL)
-    xs, ys, lifts = (np.interp(ticks, lengths, values) for values in points.T)
-    reached = np.searchsorted(lengths, ticks, side="right") - 1
-    positions = offsets[first + reached]
-    positions[-1] = stop
-
-    return [
-        (int(pos), (float(x), float(y), float(lift)))
-        for pos, x, y, lift in zip(positions, xs, ys, lifts, strict=True)
-    ]
-
-
 def load_orbit(directory: Path) -> NDArray[np.uint8]:
     """Read a single turn of the verified job's complete geometry.
 
@@ -415,9 +379,11 @@ def prepare_frames(
     *,
     finished: bool,
     frame_rate: int,
-    previous_position: int | None = None,
-) -> tuple[NDArray[np.uint8], ...]:
-    """Prepare the actual toolpath interval or the completed print's orbit.
+    previous: Timeline | None = None,
+    elapsed: float = 0.0,
+    cached: tuple[NDArray[np.uint8], ...] = (),
+) -> tuple[tuple[NDArray[np.uint8], ...], Timeline | None]:
+    """Prepare a rolling window of the current job or the completed print's orbit.
 
     Args:
         directory: Confirmed run's immutable local assets.
@@ -427,10 +393,12 @@ def prepare_frames(
         size: Percentage of the panel to fill.
         finished: Whether this exact run completed successfully.
         frame_rate: Desired frames per second during deposition.
-        previous_position: Beginning of a newly confirmed interval.
+        previous: Prior timing for the same job, if displayed.
+        elapsed: Unpaused seconds since the last window was requested.
+        cached: Reusable frames at the current size, colour and progress.
 
     Returns:
-        RGBA frames ready to send to the compositor.
+        Compositable RGBA frames and a clock for live movement.
 
     Raises:
         OSError: A run asset is unavailable.
@@ -441,10 +409,26 @@ def prepare_frames(
     view = Projection(*map(float, build["view"][0]))
     bed = plate(view)
     lookup = filament_palette(colour)
-    path = toolpath(motion, previous_position, position, frame_rate=frame_rate)
     if finished:
-        frames = finished_frames(directory, view, bed, lookup, path[-1][1])
-        return tuple(fit(image, size) for image in frames)
+        frames = finished_frames(
+            directory,
+            view,
+            bed,
+            lookup,
+            coordinates(motion["xyz"][-1]),
+        )
+        return tuple(fit(image, size) for image in frames), None
+
+    timeline, retained, path = build_window(
+        motion,
+        position,
+        frame_rate,
+        previous,
+        elapsed,
+        cached,
+    )
+    if not path:
+        return retained, timeline
 
     offsets, poses = zip(*path, strict=True)
     stages = np.searchsorted(build["offset"], offsets, side="right") - 1
@@ -466,7 +450,8 @@ def prepare_frames(
         """
         return fit(scene(view, bed, models[index], pose, position / file_size), size)
 
-    return tuple(
+    new = tuple(
         draw(int(index), project(view, pose))
         for index, pose in zip(stages, poses, strict=True)
     )
+    return retained + new, timeline
