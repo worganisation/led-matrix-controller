@@ -16,7 +16,7 @@ import numpy as np
 from content.base import GridView, StopType
 from content.dynamic_content import DynamicContent
 from content.setting import ParameterSetting
-from print_preview.bed import PARK_FRAMES, prepare_frames
+from print_preview.bed import BUILD_FPS, PARK_FRAMES, prepare_frames
 from print_preview.protocol import DIRECTORY, STATE_TOPIC
 from pydantic import BaseModel, Field, ValidationError
 
@@ -66,7 +66,7 @@ class Playback:
             self.frozen = None
 
     def frame(self) -> NDArray[np.uint8]:
-        """Pick the current sweep frame or park once and loop the finished orbit.
+        """Play each confirmed move once, then hold or loop the finished orbit.
 
         Returns:
             Ready-to-display panel pixels.
@@ -74,7 +74,7 @@ class Playback:
         frames = self.frames
         elapsed = (self.frozen if self.frozen is not None else monotonic()) - self.started
         if not self.finished:
-            return frames[int(elapsed * 16) % len(frames)]
+            return frames[min(int(elapsed * BUILD_FPS), len(frames) - 1)]
 
         index = int(elapsed * 10)
         if index >= PARK_FRAMES:
@@ -262,7 +262,11 @@ class CurrentPrint(DynamicContent):
                 or (state.phase, state.position, state.size)
                 != (previous.phase, previous.position, previous.size)
             ):
-                self._schedule()
+                self._schedule(
+                    previous.position
+                    if previous and self._playback and not state.paused
+                    else None,
+                )
 
     def _expire(self, state: PreviewState) -> None:
         """Release the item if the timer still owns its lease.
@@ -305,8 +309,12 @@ class CurrentPrint(DynamicContent):
             with self._lock:
                 self._schedule()
 
-    def _schedule(self) -> None:
-        """Coalesce slider and colour changes away from the display loop."""
+    def _schedule(self, previous_position: int | None = None) -> None:
+        """Coalesce changes and sample newly confirmed motion off the display loop.
+
+        Args:
+            previous_position: Start of the interval to animate on a progress update.
+        """
         self._generation += 1
         if self._refresh:
             self._refresh.cancel()
@@ -328,7 +336,7 @@ class CurrentPrint(DynamicContent):
         self._refresh = Timer(
             0.08,
             self._load,
-            args=(state, self._generation, self.size, self._colour),
+            args=(state, self._generation, self.size, self._colour, previous_position),
         )
         self._refresh.daemon = True
         self._refresh.start()
@@ -339,6 +347,7 @@ class CurrentPrint(DynamicContent):
         generation: int,
         size: int,
         colour: tuple[int, int, int],
+        previous_position: int | None,
     ) -> None:
         """Decode a snapshot off-thread and swap it in if still requested.
 
@@ -347,6 +356,7 @@ class CurrentPrint(DynamicContent):
             generation: Decode request sequence used to discard late completions.
             size: Selected percentage of the panel.
             colour: Desired model RGB colour.
+            previous_position: Start of the new movement interval, when available.
         """
         if state.position is None or not state.size:
             return
@@ -356,10 +366,11 @@ class CurrentPrint(DynamicContent):
             frames = prepare_frames(
                 DIRECTORY / state.run,
                 state.position,
-                state.position / state.size,
+                state.size,
                 colour,
                 size,
                 finished=finished,
+                previous_position=previous_position if not finished else None,
             )
         except (ValueError, OSError, IndexError, EOFError):
             LOGGER.warning("Cannot load print bed")
@@ -377,7 +388,7 @@ class CurrentPrint(DynamicContent):
                 return
 
             previous = self._playback
-            if previous and previous.finished == finished:
+            if previous and previous.finished and finished:
                 previous.frames = frames
                 return
 

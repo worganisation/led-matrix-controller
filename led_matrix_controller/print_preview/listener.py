@@ -20,7 +20,7 @@ import aiohttp
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 from PIL import Image, ImageOps
-from print_preview.protocol import DIRECTORY, IMAGE_TOPIC, STATE_TOPIC
+from print_preview.protocol import ACTIVE_POLL, DIRECTORY, IMAGE_TOPIC, STATE_TOPIC
 from pydantic import BaseModel, Field, HttpUrl, SecretStr, ValidationError
 from pydantic_settings import BaseSettings
 from yarl import URL
@@ -55,7 +55,6 @@ THUMBNAIL = re.compile(
 )
 SPOOL_DIRECTORY = Path("/var/cache/mtrxpi-print-preview")
 FULL_PERCENT = 100
-ACTIVE_POLL = 3
 FINISH_SECONDS = 17
 LEASE_SECONDS = 3 * ACTIVE_POLL
 CACHE_SECONDS = 90
