@@ -100,7 +100,7 @@ def _ape(image: Image.Image, draw: ImageDraw.ImageDraw, motion: AudioMotion) -> 
         motion: Shared beat and band envelopes.
     """
     punch = max(0, motion.swing)
-    x = round(4 * motion.swing)
+    x = -2 + round(4 * motion.swing)
     y = 13 + round(sin(motion.flow * 2) - 2 * punch)
     draw.ellipse((-13, y + 6, x + 20, 62), _INK)
     draw.polygon((0, 37, 16, 42, 20, 52, 8, 53), "#8e3747")
@@ -151,7 +151,7 @@ def _dragon(image: Image.Image, draw: ImageDraw.ImageDraw, motion: AudioMotion) 
         motion: Shared beat and band envelopes.
     """
     stomp = max(0, -motion.swing)
-    x = 32 + round(6 * motion.swing)
+    x = 34 + round(6 * motion.swing)
     y = 17 + round(sin(2 * motion.flow + 2) + 4 * stomp)
     glow = (36 + round(90 * motion.bass), 197 + round(58 * motion.bass), 255)
     for i in range(3):
