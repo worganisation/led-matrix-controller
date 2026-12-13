@@ -466,7 +466,14 @@ def test_record_scope_during_session(game: Snake, mqtt_client: MqttClient) -> No
         retain=True,
     )
     game.restore_record(73)
+    writes = cast("Mock", mqtt_client).publish.call_args_list
+    topic = f"{TOPIC}/parameter/all-time-best"
+    assert [call.args[1] for call in writes if call.args[0] == topic] == [1, 73]
+
     game.restore_record(2)
+    game.restore_record(73)
+    assert [call.args[1] for call in writes if call.args[0] == topic] == [1, 73, 73]
+
     game.snake_speed = 100
     session = next(frames)
     game.score_scope = ScoreScope.ALL_TIME

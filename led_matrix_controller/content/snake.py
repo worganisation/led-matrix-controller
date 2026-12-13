@@ -217,10 +217,14 @@ class Snake(Automaton):
             return
 
         with self._record_lock:
-            if value <= self.all_time_best:
+            if value == self.all_time_best:
                 return
 
-            self.all_time_best = value
+            # A local score may have reached the broker before its retained reply.
+            if self.all_time_best:
+                self._store_record(max(value, self.all_time_best))
+            else:
+                self.all_time_best = value
 
         self.publish_counts()
 
@@ -232,14 +236,22 @@ class Snake(Automaton):
             if score <= self.all_time_best:
                 return
 
-            self.all_time_best = score
-            if self.mqtt_client is not None:
-                self.mqtt_client.publish(
-                    counter_topic("all_time_best"),
-                    score,
-                    qos=1,
-                    retain=True,
-                )
+            self._store_record(score)
+
+    def _store_record(self, score: int) -> None:
+        """Synchronise the local and retained maximum while holding the record lock.
+
+        Args:
+            score: Highest known score across display sessions.
+        """
+        self.all_time_best = score
+        if self.mqtt_client is not None:
+            self.mqtt_client.publish(
+                counter_topic("all_time_best"),
+                score,
+                qos=1,
+                retain=True,
+            )
 
     def publish_counts(self) -> None:
         """Report the board counters and selected record to Home Assistant."""
