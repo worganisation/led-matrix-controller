@@ -19,6 +19,7 @@ from content.snake import (
     ROWS,
     START,
     TOPIC,
+    ScoreScope,
     State,
 )
 from models.matrix import Matrix
@@ -407,4 +408,99 @@ def test_cancel_with_bell_starts_a_fresh_round(
 
     assert bell_started
     assert positions == [START, (6, 8), (6, 9), (6, 10), START]
-    assert game.high_score == 1
+    assert game.session_best == 0
+    assert game.all_time_best == 1
+
+
+@pytest.mark.parametrize("width", range(2, 7))
+def test_width_changes_on_display_frame(game: Snake, width: int) -> None:
+    """Resize the playfield and follow the first apple with working CA masks.
+
+    Args:
+        game: Isolated game with one tick per move.
+        width: Selected size of each body segment.
+    """
+    frames = displayed_frames(game)
+    next(frames)
+    game.settings["width_pixels"].matrix = Mock()
+    game.settings["width_pixels"].on_message(width)
+    next(frames)
+    assert game.shape == (52 // width, 60 // width)
+    assert game.durations.shape == game.pixels.shape
+
+    image = next(islice(frames, 2 - game.frame_index, None))
+
+    assert game.snake_length == 4
+    assert np.count_nonzero(game.pixels == State.BODY.state) == 3
+    assert np.count_nonzero(np.all(image == State.HEAD.color, axis=-1)) == width**2 - 2
+
+
+def test_intelligence_controls_planning(game: Snake) -> None:
+    """Choose between food routing and wandering without reversing.
+
+    Args:
+        game: Isolated game with a seeded random generator.
+    """
+    game._reset()
+    game.turn_chance = 0
+    game.intelligence = 100
+    assert game._next_head() == (6, 8)
+    game.intelligence = 0
+    assert {game._next_head() for _ in range(40)} == {(6, 8), (5, 7), (7, 7)}
+
+
+def test_record_scope_during_session(game: Snake, mqtt_client: MqttClient) -> None:
+    """Keep the saved best across cancellation and update the crown immediately.
+
+    Args:
+        game: Isolated game with one tick per move.
+        mqtt_client: Broker double that records retained writes.
+    """
+    register_discovery(mqtt_client, (game,))
+    frames = displayed_frames(game)
+    list(islice(frames, 4))
+    cast("Mock", mqtt_client).publish.assert_any_call(
+        f"{TOPIC}/parameter/all-time-best",
+        1,
+        qos=1,
+        retain=True,
+    )
+    game.restore_record(73)
+    writes = cast("Mock", mqtt_client).publish.call_args_list
+    topic = f"{TOPIC}/parameter/all-time-best"
+    assert [call.args[1] for call in writes if call.args[0] == topic] == [1, 73]
+
+    game.restore_record(2)
+    game.restore_record(73)
+    assert [call.args[1] for call in writes if call.args[0] == topic] == [1, 73, 73]
+
+    game.snake_speed = 100
+    session = next(frames)
+    game.score_scope = ScoreScope.ALL_TIME
+    record = next(frames)
+    assert game.high_score == 73
+    assert np.any(session[:8, 51:] != record[:8, 51:])
+    np.testing.assert_array_equal(session[8:], record[8:])
+    game.teardown()
+    assert game.high_score == 73
+    game.score_scope = ScoreScope.SESSION
+    assert game.high_score == 0
+
+
+def test_game_over_replaces_entire_playfield(game: Snake) -> None:
+    """Hold a clean result without carrying pixels between different trails.
+
+    Args:
+        game: Isolated game with one tick per move.
+    """
+    frames = displayed_frames(game)
+    next(frames)
+    place_snake(game, [(0, 0), (1, 0), (1, 1), (0, 1), (0, 2)], (0, 3))
+    result = next(frames)
+    colours = np.unique(result[8:].reshape(-1, 4), axis=0)
+    np.testing.assert_array_equal(colours, [[0, 0, 0, 255], [255, 84, 70, 255]])
+    for _ in range(RESTART_TICKS - 1):
+        np.testing.assert_array_equal(next(frames), result)
+
+    next(frames)
+    assert game.status == "playing"

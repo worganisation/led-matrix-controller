@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
+from enum import StrEnum
 from functools import lru_cache
+from threading import Lock
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
 
 import numpy as np
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 
 Cell = tuple[int, int]
 DIRECTIONS = ((0, 1), (1, 0), (0, -1), (-1, 0))
+MAX_INTELLIGENCE = 100
+MIN_WIDTH = 2
 CELL_SIZE = 4
 COLUMNS = (const.MATRIX_WIDTH - 4) // CELL_SIZE
 ROWS = (const.MATRIX_HEIGHT - 12) // CELL_SIZE
@@ -50,6 +54,13 @@ def counter_topic(slug: str) -> str:
     return f"{TOPIC}/parameter/{slug.replace('_', '-')}"
 
 
+class ScoreScope(StrEnum):
+    """Record shown beside the crown."""
+
+    SESSION = "session"
+    ALL_TIME = "all_time"
+
+
 class State(StateBase):
     """States of a single playfield cell."""
 
@@ -68,6 +79,31 @@ class Snake(Automaton):
 
     x_pos: int = 0
     y_pos: int = 0
+    width_pixels: Annotated[
+        int,
+        ParameterSetting(
+            minimum=MIN_WIDTH,
+            validator=lambda size: not isinstance(size, bool),
+            maximum=6,
+            icon="mdi:relative-scale",
+            unit_of_measurement="px",
+            display_mode="slider",
+        ),
+    ] = CELL_SIZE
+    intelligence: Annotated[
+        int,
+        ParameterSetting(
+            minimum=0,
+            maximum=MAX_INTELLIGENCE,
+            icon="mdi:directions",
+            unit_of_measurement="%",
+            display_mode="slider",
+        ),
+    ] = MAX_INTELLIGENCE
+    score_scope: Annotated[
+        ScoreScope,
+        ParameterSetting(icon="mdi:trophy", invoke_settings_callback=True),
+    ] = ScoreScope.SESSION
     snake_speed: Annotated[
         int,
         FrequencySetting(
@@ -111,7 +147,11 @@ class Snake(Automaton):
     direction: Cell = field(default=DIRECTIONS[0], init=False)
     snake_length: int = field(default=0, init=False)
     food_count: int = field(default=0, init=False)
-    high_score: int = field(default=0, init=False)
+    session_best: int = field(default=0, init=False)
+    all_time_best: int = field(default=0, init=False)
+    _record_lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    _cell_size: int = field(default=CELL_SIZE, init=False)
+    _shown_best: int = field(default=0, init=False)
     status: Literal["playing", "lost", "won"] = field(default="playing", init=False)
 
     _last_turn_tick: int = field(default=0, init=False)
@@ -120,8 +160,7 @@ class Snake(Automaton):
     _image: GridView = field(init=False, repr=False)
     mqtt_client: MqttClient | None = field(default=None, init=False, repr=False)
 
-    @staticmethod
-    def zeros(*, dtype: DTypeLike = np.int_) -> GridView:
+    def zeros(self, *, dtype: DTypeLike = np.int_) -> GridView:
         """Allocate a logical grid with room for the border and score strip on screen.
 
         Args:
@@ -130,10 +169,92 @@ class Snake(Automaton):
         Returns:
             An empty array with one entry per playable cell.
         """
-        return np.zeros((ROWS, COLUMNS), dtype=dtype)
+        return np.zeros(
+            (
+                (const.MATRIX_HEIGHT - 12) // self._cell_size,
+                (const.MATRIX_WIDTH - 4) // self._cell_size,
+            ),
+            dtype=dtype,
+        )
+
+    @property
+    def high_score(self) -> int:
+        """Read the selected record.
+
+        Returns:
+            Apples collected in the best round for the chosen scope.
+        """
+        if self.score_scope == ScoreScope.ALL_TIME:
+            return self.all_time_best
+
+        return self.session_best
+
+    def setting_update_callback(self, update_setting: str | None = None) -> None:
+        """Refresh the reported record even while the game is queued.
+
+        Args:
+            update_setting: Setting changed by the controller, if any.
+        """
+        if update_setting == "score_scope":
+            self.publish_counts()
+            return
+
+        Automaton.setting_update_callback(self, update_setting)
+
+    def restore_record(self, value: object) -> None:
+        """Recover the broker's retained record without lowering a newer score.
+
+        Args:
+            value: Decoded record from the controller's dedicated MQTT topic.
+        """
+        capacity = ((const.MATRIX_HEIGHT - 12) // MIN_WIDTH) * (
+            (const.MATRIX_WIDTH - 4) // MIN_WIDTH
+        )
+        if not isinstance(value, int) or isinstance(value, bool):
+            return
+
+        if not 0 < value <= capacity - INITIAL_LENGTH:
+            return
+
+        with self._record_lock:
+            if value == self.all_time_best:
+                return
+
+            # A local score may have reached the broker before its retained reply.
+            if self.all_time_best:
+                self._store_record(max(value, self.all_time_best))
+            else:
+                self.all_time_best = value
+
+        self.publish_counts()
+
+    def _record_score(self) -> None:
+        """Keep session and retained records independent of the display selection."""
+        score = self.snake_length - INITIAL_LENGTH
+        self.session_best = max(self.session_best, score)
+        with self._record_lock:
+            if score <= self.all_time_best:
+                return
+
+            self._store_record(score)
+
+    def _store_record(self, score: int) -> None:
+        """Synchronise the local and retained maximum while holding the record lock.
+
+        Args:
+            score: Highest known score across display sessions.
+        """
+        self.all_time_best = score
+        if self.mqtt_client is not None:
+            self.mqtt_client.publish(
+                counter_topic("all_time_best"),
+                score,
+                qos=1,
+                retain=True,
+            )
 
     def publish_counts(self) -> None:
-        """Report the board counters and session record to Home Assistant."""
+        """Report the board counters and selected record to Home Assistant."""
         if self.mqtt_client is None:
             return
 
@@ -146,7 +267,15 @@ class Snake(Automaton):
 
     def _reset(self) -> None:
         """Start moving towards the first apple on a fresh grid."""
-        row, col = self.head_location = START
+        if self._cell_size != self.width_pixels:
+            self._cell_size = self.width_pixels
+            self.pixels = self.zeros()
+            self.durations = self.zeros()
+            for rule in self.rules:
+                rule.target_view = self.pixels[rule.target_slice]
+
+        rows, columns = self.shape
+        row, col = self.head_location = (rows // 2, columns // 2)
         self.direction = DIRECTIONS[0]
         self.snake_length = INITIAL_LENGTH
         self.status = "playing"
@@ -154,7 +283,7 @@ class Snake(Automaton):
 
         self.pixels.fill(State.EMPTY.state)
         self.durations.fill(0)
-        self.pixels[START] = State.HEAD.state
+        self.pixels[self.head_location] = State.HEAD.state
         for age in range(1, INITIAL_LENGTH):
             self.pixels[row, col - age] = State.BODY.state
             self.durations[row, col - age] = age
@@ -172,11 +301,12 @@ class Snake(Automaton):
             self.food_count += 1
 
     def _next_head(self) -> Cell | None:
-        """Find a shortest open route to food, with occasional discretionary turns.
+        """Choose a safe step using the configured chance of planning a food route.
 
         Returns:
             A neighbouring cell, or None if the walls and body trap the head.
         """
+        rows, columns = self.shape
         row, col = self.head_location
         dy, dx = self.direction
         # The tail vacates its cell on any move into it.
@@ -187,8 +317,8 @@ class Snake(Automaton):
         available = [
             (row + dr, col + dc)
             for dr, dc in (self.direction, (-dx, dy), (dx, -dy))
-            if 0 <= row + dr < ROWS
-            and 0 <= col + dc < COLUMNS
+            if 0 <= row + dr < rows
+            and 0 <= col + dc < columns
             and not blocked[row + dr, col + dc]
         ]
         if not available:
@@ -203,6 +333,25 @@ class Snake(Automaton):
             if turns:
                 return turns[const.RNG.integers(len(turns))]
 
+        if (
+            self.intelligence < MAX_INTELLIGENCE
+            and const.RNG.integers(100) >= self.intelligence
+        ):
+            return available[const.RNG.integers(len(available))]
+
+        return self._food_route(available, blocked)
+
+    def _food_route(self, available: list[Cell], blocked: Mask) -> Cell:
+        """Find the first step of a shortest path to an apple.
+
+        Args:
+            available: Legal steps in steering order.
+            blocked: Obstacles, also used to mark visited cells.
+
+        Returns:
+            First step of the selected route or the first safe move.
+        """
+        rows, columns = self.shape
         queue = deque((cell, cell) for cell in available)
         for cell in available:
             blocked[cell] = True
@@ -215,7 +364,7 @@ class Snake(Automaton):
             y, x = position
             for dr, dc in DIRECTIONS:
                 ny, nx = y + dr, x + dc
-                if 0 <= ny < ROWS and 0 <= nx < COLUMNS and not blocked[ny, nx]:
+                if 0 <= ny < rows and 0 <= nx < columns and not blocked[ny, nx]:
                     blocked[ny, nx] = True
                     queue.append(((ny, nx), first))
 
@@ -238,7 +387,7 @@ class Snake(Automaton):
         if self.pixels[destination] == State.FOOD.state:
             self.food_count -= 1
             self.snake_length += 1
-            self.high_score = max(self.high_score, self.snake_length - INITIAL_LENGTH)
+            self._record_score()
             if self.snake_length == self.pixels.size:
                 self.status = "won"
 
@@ -298,7 +447,8 @@ class Snake(Automaton):
             yield
 
     def teardown(self) -> None:
-        """Clear a cancelled round while keeping the session record."""
+        """End the display session when Snake is removed from the queue."""
+        self.session_best = 0
         self.snake_length = self.food_count = 0
         self.publish_counts()
 
@@ -308,6 +458,13 @@ class Snake(Automaton):
         Returns:
             The full RGBA image for this simulation tick.
         """
+        if self._cell_size != self.width_pixels:
+            self._reset()
+            self._tick_due = False
+
+        if self._shown_best != self.high_score:
+            self._draw()
+
         if self._tick_due and self.active:
             self._tick_due = False
             self._tick()
@@ -316,42 +473,59 @@ class Snake(Automaton):
 
     def _draw(self) -> None:
         """Render the playfield, facing eyes and score strip at native panel size."""
-        image = _background(self.snake_length - INITIAL_LENGTH, self.high_score).copy()
+        self._shown_best = self.high_score
+        size = self._cell_size
+        image = _background(self.snake_length - INITIAL_LENGTH, self._shown_best).copy()
         draw = ImageDraw.Draw(image)
 
+        if self.status != "playing":
+            _result(draw, won=self.status == "won")
+            self._image = np.asarray(image)
+            return
+
+        left = (const.MATRIX_WIDTH - self.shape[1] * size) // 2
+        top = (const.MATRIX_HEIGHT + 8 - self.shape[0] * size) // 2
+        draw.rounded_rectangle((0, 8, 63, 63), radius=3, outline="#235489")
+
         for y, x in np.argwhere(self.pixels == State.FOOD.state):
-            _apple(draw, 2 + CELL_SIZE * int(x), 10 + CELL_SIZE * int(y))
+            _apple(draw, left + size * int(x), top + size * int(y), size)
 
         for y, x in np.argwhere(self.pixels == State.BODY.state):
-            left, top = 2 + CELL_SIZE * int(x), 10 + CELL_SIZE * int(y)
-            draw.rectangle((left, top, left + 3, top + 3), fill="#13c994")
-            draw.line((left, top + 3, left + 3, top + 3), fill="#00876f")
+            col, row = left + size * int(x), top + size * int(y)
+            draw.rectangle((col, row, col + size - 1, row + size - 1), fill="#13c994")
+            bottom = row + size - 1
+            draw.line((col, bottom, col + size - 1, bottom), fill="#00876f")
 
         y, x = self.head_location
-        left, top = 2 + CELL_SIZE * x, 10 + CELL_SIZE * y
-        head_colour = APPLE if self.status == "lost" else MINT
-        draw.rectangle((left, top, left + 3, top + 3), fill=head_colour)
+        col, row = left + size * x, top + size * y
+        draw.rectangle((col, row, col + size - 1, row + size - 1), fill=MINT)
         dy, dx = self.direction
+        radius = (size - 1) / 2
         for side in (-1, 1):
-            eye_x = 3.5 + CELL_SIZE * x + dx + 1.5 * dy * side
-            eye_y = 11.5 + CELL_SIZE * y + dy + 1.5 * dx * side
-            draw.point((int(eye_x), int(eye_y)), "#021b28")
-
-        if self.status in {"won", "lost"}:
-            border = GOLD if self.status == "won" else APPLE
-            draw.rounded_rectangle((0, 8, 63, 63), radius=3, outline=border)
-            banner_y = 49 if self.head_location[0] < ROWS // 2 else 22
-            draw.rectangle((1, banner_y - 6, 62, banner_y + 7), fill="#080c23")
-            draw.fontmode = "1"
-            draw.text(
-                (32, banner_y),
-                "YOU WIN" if self.status == "won" else "GAME OVER",
-                fill=border,
-                font=ImageFont.load_default(size=9),
-                anchor="mm",
-            )
+            eye_x = col + round(radius * (1 + dx + dy * side))
+            eye_y = row + round(radius * (1 + dy + dx * side))
+            draw.point((eye_x, eye_y), "#021b28")
 
         self._image = np.asarray(image)
+
+
+def _result(draw: ImageDraw.ImageDraw, *, won: bool) -> None:
+    """Draw the result on a clean black playfield beneath the score strip.
+
+    Args:
+        draw: Drawing surface for the current frame.
+        won: Whether the snake filled the board.
+    """
+    colour = GOLD if won else APPLE
+    draw.rounded_rectangle((0, 8, 63, 63), radius=3, outline=colour)
+    draw.fontmode = "1"
+    draw.text(
+        (32, 36),
+        "YOU WIN" if won else "GAME OVER",
+        fill=colour,
+        font=ImageFont.load_default(size=9),
+        anchor="mm",
+    )
 
 
 @Snake.rule(State.EMPTY)
@@ -424,26 +598,17 @@ def move_snake_head(ca: Snake, target_slice: TargetSlice) -> MaskGen:
 
 @lru_cache(maxsize=1)
 def _background(score: int, high_score: int) -> Image.Image:
-    """Reuse the grid and score strip between meals.
+    """Reuse the score strip between meals.
 
     Args:
         score: Apples eaten this round.
-        high_score: Most apples eaten in one round this session.
+        high_score: Best round in the selected scope.
 
     Returns:
         The background to copy before drawing the moving cells.
     """
-    image = Image.new("RGBA", (const.MATRIX_WIDTH, const.MATRIX_HEIGHT), "#030610")
+    image = Image.new("RGBA", (const.MATRIX_WIDTH, const.MATRIX_HEIGHT), "black")
     draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((0, 8, 63, 63), radius=3, outline="#235489")
-    draw.point(
-        [
-            (4 + CELL_SIZE * col, 12 + CELL_SIZE * row)
-            for row in range(ROWS)
-            for col in range(COLUMNS)
-        ],
-        "#101c32",
-    )
     _apple(draw, 2, 1)
     _number(draw, 9, score, "#fff5dd")
     draw.polygon(
@@ -455,14 +620,20 @@ def _background(score: int, high_score: int) -> Image.Image:
     return image
 
 
-def _apple(draw: ImageDraw.ImageDraw, x: int, y: int) -> None:
-    """Draw a four-pixel-wide fruit with a leaf.
+def _apple(draw: ImageDraw.ImageDraw, x: int, y: int, size: int = CELL_SIZE) -> None:
+    """Fit a fruit inside a single cell.
 
     Args:
         draw: Native-resolution panel drawing surface.
         x: Left edge of the cell.
         y: Top edge of the cell.
+        size: Side length of the cell in pixels.
     """
+    if size != CELL_SIZE:
+        draw.rectangle((x, y, x + size - 1, y + size - 1), fill=APPLE)
+        draw.point((x + size - 1, y), "#9eed3e")
+        return
+
     draw.rectangle((x, y + 1, x + 3, y + 2), fill=APPLE)
     draw.line((x + 1, y + 3, x + 2, y + 3), fill="#e52846")
     draw.point((x + 1, y + 1), "#ffe998")
