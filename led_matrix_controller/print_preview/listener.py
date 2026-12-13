@@ -56,6 +56,7 @@ THUMBNAIL = re.compile(
 SPOOL_DIRECTORY = Path("/var/cache/mtrxpi-print-preview")
 FULL_PERCENT = 100
 FINISH_SECONDS = 17
+CONFIRM_SECONDS = 2 * ACTIVE_POLL
 LEASE_SECONDS = 3 * ACTIVE_POLL
 CACHE_SECONDS = 90
 HEADER_LIMIT = 2 * 1024 * 1024
@@ -180,6 +181,7 @@ class Listener:
         self.paused = False
         self.started = 0.0
         self.finish_until = 0.0
+        self.pending_done: Event | None = None
         self.blank_image_sent = False
         self.confirmed = 0.0
         self.completion: float | None = None
@@ -220,6 +222,7 @@ class Listener:
         self.position = None
         self.paused = False
         self.finish_until = 0.0
+        self.pending_done = None
         self.elapsed = None
         self.completion = None
         self.run_id = ""
@@ -495,12 +498,37 @@ class Listener:
             return
 
         if state == "Operational" or (
-            state == "Finishing" and (done or self.finish_until)
+            state == "Finishing" and (done or self.pending_done or self.finish_until)
         ):
             await self.finish(file, progress, done)
             return
 
+        if event := done or self.pending_done:
+            self.pending_done = event if self._matches_completion(event, time()) else None
+
         await self.update(file, progress, paused=state in {"Pausing", "Paused"})
+
+    def _matches_completion(self, event: Event, now: float) -> bool:
+        """Check the event against the current rendered run and its last observation.
+
+        Args:
+            event: New or pending completion event.
+            now: Current Unix time in seconds.
+
+        Returns:
+            Whether the event still identifies a fresh success for this run.
+        """
+        earliest = max(int(self.started), now - CONFIRM_SECONDS)
+        return (
+            self.phase == "ready"
+            and self.file is not None
+            and now < self.confirmed + LEASE_SECONDS
+            and event.name == "PrintDone"
+            and event.matches(self.file)
+            and earliest <= event.timestamp <= now + 1
+            and event.duration is not None
+            and event.duration >= (self.elapsed or 0)
+        )
 
     async def finish(
         self,
@@ -516,40 +544,32 @@ class Listener:
             event: Live completion event, if one arrived.
         """
         now = time()
-        if file != self.file or progress.get("filepos") != file.size:
+        if file != self.file or (
+            self.phase == "finished" and progress.get("filepos") != file.size
+        ):
             await self.clear()
             return
 
         if self.phase == "finished" and now < self.finish_until:
             return
 
-        # The final status poll can race the corresponding MQTT publication.
-        if (
-            event is None
-            and self.phase == "ready"
-            and now - self.confirmed < 2 * ACTIVE_POLL
-        ):
+        # Either the event or the final job counters can reach us first.
+        event = event or self.pending_done
+        if event is None:
+            if self.phase != "ready" or now - self.confirmed >= CONFIRM_SECONDS:
+                await self.clear()
             return
 
-        if (
-            self.phase != "ready"
-            or event is None
-            or event.name != "PrintDone"
-            or not event.matches(file)
-        ):
+        if event.duration is None or not self._matches_completion(event, now):
             await self.clear()
             return
 
-        earliest = max(int(self.started), now - 2 * ACTIVE_POLL)
-        if (
-            not earliest <= event.timestamp <= now + 1
-            or event.duration is None
-            or int(event.duration) != progress.get("printTime")
-            or event.duration < (self.elapsed or 0)
-        ):
-            await self.clear()
+        duration = int(event.duration)
+        if progress.get("filepos") != file.size or progress.get("printTime") != duration:
+            self.pending_done = event
             return
 
+        self.pending_done = None
         self.phase = "finished"
         self.position = file.size
         self.paused = False
@@ -624,7 +644,9 @@ async def watch(listener: Listener, events: asyncio.Queue[Event | None]) -> None
     last_start: Event | None = None
     while True:
         start = done = None
-        timeout = ACTIVE_POLL if listener.file else 30
+        active_poll = 1 if listener.pending_done else ACTIVE_POLL
+        timeout = active_poll if listener.file else 30
+
         try:
             event = await asyncio.wait_for(events.get(), timeout=timeout)
         except TimeoutError:
@@ -647,7 +669,11 @@ async def watch(listener: Listener, events: asyncio.Queue[Event | None]) -> None
             await listener.reconcile(fresh=start is not None, start=start, done=done)
         except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError) as exc:
             LOGGER.warning("Cannot confirm print (%s)", type(exc).__name__)
-            if done or time() >= listener.confirmed + CACHE_SECONDS:
+            if (
+                done
+                or listener.pending_done
+                or time() >= listener.confirmed + CACHE_SECONDS
+            ):
                 await listener.clear()
 
 

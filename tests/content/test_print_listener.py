@@ -8,7 +8,7 @@ from io import BytesIO
 from json import loads
 from time import time
 from typing import TYPE_CHECKING
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import aiohttp
 import pytest
@@ -362,6 +362,166 @@ def test_completion_requires_the_same_run(
         assert time() < state["expires"] <= time() + listener.FINISH_SECONDS
     else:
         assert not state["run"]
+
+
+def ready_job() -> tuple[Listener, Event, dict[str, object]]:
+    """Provide a verified run, its success event and a mutable OctoPrint response.
+
+    Returns:
+        Listener, matching event and the next job API payload.
+    """
+    file = JobFile(origin="local", path="part.gcode", size=400, date=1234)
+    job: dict[str, object] = {
+        "state": "Printing",
+        "job": {"file": file.model_dump()},
+        "progress": {"filepos": 395, "printTime": 49},
+    }
+    http = MagicMock()
+    http.get.return_value.__aenter__.return_value.json = AsyncMock(return_value=job)
+    service = Listener(URL("http://octopi.local/"), http, Mock())
+    service.file = file
+    service.run_id = "a" * 32 + "-job"
+    service.phase = "ready"
+    service.started = time() - 50
+    service.confirmed = time()
+    service.elapsed = 49
+    service.position = 390
+    event = Event(
+        name="PrintDone",
+        timestamp=time(),
+        origin=file.origin,
+        path=file.path,
+        size=file.size,
+        duration=50.2,
+    )
+    return service, event, job
+
+
+@pytest.mark.parametrize("first", ["Printing", "Finishing", "Operational"])
+@pytest.mark.parametrize(("offset", "elapsed"), [(395, 50), (400, 49)])
+def test_event_precedes_final_counters(first: str, offset: int, elapsed: int) -> None:
+    """Wait for both final counters regardless of the state when PrintDone arrives.
+
+    Args:
+        first: State returned by the poll triggered by the event.
+        offset: Byte count during the intermediate poll.
+        elapsed: Job duration reported during that poll.
+    """
+    service, done, job = ready_job()
+    run = service.run_id
+
+    async def exercise() -> None:
+        """Advance one counter at a time and confirm only the original run."""
+        job["state"] = first
+        await service.reconcile(fresh=False, done=done)
+        assert (service.phase, service.run_id) == ("ready", run)
+
+        job.update(state="Finishing", progress={"filepos": offset, "printTime": elapsed})
+        await service.reconcile(fresh=False)
+        assert (service.phase, service.run_id) == ("ready", run)
+
+        job.update(state="Operational", progress={"filepos": 400, "printTime": 50})
+        await service.reconcile(fresh=False)
+        assert service.run_id == run
+        assert service.phase == "finished"
+
+    asyncio.run(exercise())
+
+
+def test_final_poll_precedes_event() -> None:
+    """Hold a final API observation until the matching event arrives."""
+    service, done, job = ready_job()
+    job.update(state="Operational", progress={"filepos": 400, "printTime": 50})
+    asyncio.run(service.reconcile(fresh=False))
+    assert (service.phase, service.finish_until) == ("ready", 0)
+
+    asyncio.run(service.reconcile(fresh=False, done=done))
+    assert service.phase == "finished"
+
+
+def test_pending_success_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject a matching final report outside the completion event's freshness window.
+
+    Args:
+        monkeypatch: Control the listener's observation time.
+    """
+    service, done, job = ready_job()
+    asyncio.run(service.reconcile(fresh=False, done=done))
+    monkeypatch.setattr(
+        listener,
+        "time",
+        lambda: done.timestamp + listener.CONFIRM_SECONDS + 1,
+    )
+    job.update(state="Operational", progress={"filepos": 400, "printTime": 50})
+    asyncio.run(service.reconcile(fresh=False))
+    assert service.phase == "idle"
+    assert not service.run_id
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "start",
+        "reset",
+        "replaced",
+        "PrintCancelled",
+        "PrintFailed",
+        "Disconnected",
+        "offline",
+    ],
+)
+def test_reprint_cannot_inherit_success(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+) -> None:
+    """Verify that the same file needs its own completion after a run boundary.
+
+    Args:
+        tmp_path: Isolated asset directory for the replacement job.
+        monkeypatch: Replace asset downloads with an isolated worker.
+        boundary: Cause of the switch to a new run.
+    """
+    service, done, job = ready_job()
+    monkeypatch.setattr(listener, "DIRECTORY", tmp_path)
+    monkeypatch.setattr(service, "produce", AsyncMock())
+    monkeypatch.setattr(listener, "time", lambda: done.timestamp)
+    old_run = service.run_id
+
+    async def exercise() -> None:
+        """Replace the run and offer identical final counters without a new event."""
+        await service.reconcile(fresh=False, done=done)
+        if boundary in {"PrintCancelled", "PrintFailed", "Disconnected"}:
+            events = AsyncMock(spec=asyncio.Queue)
+            events.get.side_effect = [
+                done.model_copy(update={"name": boundary}),
+                asyncio.CancelledError,
+            ]
+            with pytest.raises(asyncio.CancelledError):
+                await listener.watch(service, events)
+        elif boundary == "offline":
+            job["state"] = "Offline"
+            await service.reconcile(fresh=False)
+        elif boundary == "replaced":
+            assert service.file is not None
+            job["job"] = {"file": {**service.file.model_dump(), "date": 1235}}
+        elif boundary == "reset":
+            job["progress"] = {"filepos": 0, "printTime": 0}
+
+        job["state"] = "Printing"
+        await service.reconcile(fresh=boundary == "start")
+        assert service.run_id
+        assert service.run_id != old_run
+        assert service.worker is not None
+        await service.worker
+        service.phase = "ready"
+
+        job.update(state="Operational", progress={"filepos": 400, "printTime": 50})
+        await service.reconcile(fresh=False)
+        assert service.phase == "ready"
+        await service.clear()
+
+    asyncio.run(exercise())
 
 
 def test_byte_offsets_follow_model_extrusions(tmp_path: Path) -> None:

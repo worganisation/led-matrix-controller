@@ -54,12 +54,22 @@ class PreviewState(BaseModel):
     expires: Annotated[float, Field(allow_inf_nan=False)]
 
 
+@dataclass(frozen=True, slots=True)
+class FrameStyle:
+    """Values baked into the pixels of a rendered window."""
+
+    size: int
+    colour: tuple[int, int, int]
+    strip: int
+
+
 @dataclass(slots=True)
 class Playback:
     """A prepared sequence and its own clock, independent of queue selection."""
 
     frames: tuple[NDArray[np.uint8], ...]
     view: PrintView
+    style: FrameStyle
     timeline: Timeline | None
     started: float
     frozen: float | None = None
@@ -136,7 +146,6 @@ class CurrentPrint(DynamicContent):
             icon="mdi:filmstrip",
             unit_of_measurement="fps",
             display_mode="slider",
-            validator=lambda value: not isinstance(value, bool),
         ),
     ] = 16
     _colour: tuple[int, int, int] = field(default=MINT, repr=False)
@@ -332,7 +341,7 @@ class CurrentPrint(DynamicContent):
 
         # A running worker publishes its window before extending it to the latest report.
         if not self._refresh or not self._refresh.is_alive():
-            self._schedule(start)
+            self._schedule()
 
     def _expire(self, state: PreviewState) -> None:
         """Release the item if the timer still owns its lease.
@@ -375,12 +384,8 @@ class CurrentPrint(DynamicContent):
             with self._lock:
                 self._schedule()
 
-    def _schedule(self, previous_position: int | None = None) -> None:
-        """Coalesce changes and prepare upcoming motion off the display loop.
-
-        Args:
-            previous_position: Previous byte offset when reusing cached frames.
-        """
+    def _schedule(self) -> None:
+        """Coalesce changes and prepare upcoming motion off the display loop."""
         self._generation += 1
         if self._refresh:
             self._refresh.cancel()
@@ -399,17 +404,15 @@ class CurrentPrint(DynamicContent):
             self._drop_frames()
             return
 
+        style = FrameStyle(
+            self.size,
+            self._colour,
+            strip_width(state.position / state.size),
+        )
         self._refresh = Timer(
             0.08,
             self._load,
-            args=(
-                state,
-                self._generation,
-                self.size,
-                self._colour,
-                previous_position,
-                monotonic(),
-            ),
+            args=(state, self._generation, style, monotonic()),
         )
         self._refresh.daemon = True
         self._refresh.start()
@@ -418,9 +421,7 @@ class CurrentPrint(DynamicContent):
         self,
         state: PreviewState,
         generation: int,
-        size: int,
-        colour: tuple[int, int, int],
-        previous_position: int | None,
+        style: FrameStyle,
         requested: float,
     ) -> None:
         """Decode a snapshot off-thread and swap it in if still requested.
@@ -428,9 +429,7 @@ class CurrentPrint(DynamicContent):
         Args:
             state: Render lease associated with this operation.
             generation: Decode request sequence used to discard late completions.
-            size: Selected percentage of the panel.
-            colour: Desired model RGB colour.
-            previous_position: Previous byte offset when reusing cached frames.
+            style: Display settings and strip width used to draw this window.
             requested: Monotonic time of the update, before rendering began.
         """
         if state.position is None or not state.size:
@@ -443,22 +442,21 @@ class CurrentPrint(DynamicContent):
         playback = self._playback
         try:
             if view is PrintView.SPINNING_MODEL:
-                frames = spinning_frames(directory, colour, size)
+                frames = spinning_frames(directory, style.colour, style.size)
             else:
-                reusable = previous_position is not None and strip_width(
-                    previous_position / state.size,
-                ) == strip_width(state.position / state.size)
                 frames, timeline = prepare_frames(
                     directory,
                     state.position,
                     state.size,
-                    colour,
-                    size,
+                    style.colour,
+                    style.size,
                     finished=finished,
                     frame_rate=self.frame_rate,
                     previous=playback.timeline if playback else None,
                     elapsed=playback.elapsed(requested) if playback else 0.0,
-                    cached=playback.frames if playback and reusable else (),
+                    cached=playback.frames
+                    if playback and playback.style == style
+                    else (),
                 )
         except (ValueError, OSError, IndexError, EOFError):
             LOGGER.warning("Cannot load print view %s", view)
@@ -476,19 +474,20 @@ class CurrentPrint(DynamicContent):
                 return
 
             self._refresh = None
-            self._show(self._state, frames, view, timeline, requested)
+            self._show(self._state, frames, view, style, timeline, requested)
             if (
                 timeline
                 and not self._state.paused
                 and self._state.position != state.position
             ):
-                self._schedule(state.position)
+                self._schedule()
 
     def _show(
         self,
         state: PreviewState,
         frames: tuple[NDArray[np.uint8], ...],
         view: PrintView,
+        style: FrameStyle,
         timeline: Timeline | None,
         requested: float,
     ) -> None:
@@ -498,12 +497,14 @@ class CurrentPrint(DynamicContent):
             state: Latest confirmed lease for this run.
             frames: Compositable pixels for the new window.
             view: Selected presentation of the current job.
+            style: Settings and progress strip captured when rendering these frames.
             timeline: Motion clock, or None for a rotating view.
             requested: Monotonic time at which rendering was requested.
         """
         previous = self._playback
         if previous and previous.view is view and not previous.timeline and not timeline:
             previous.frames = frames
+            previous.style = style
             return
 
         now = monotonic()
@@ -516,7 +517,7 @@ class CurrentPrint(DynamicContent):
                 requested,
             )
 
-        self._playback = Playback(frames, view, timeline, started)
+        self._playback = Playback(frames, view, style, timeline, started)
         self._playback.set_paused(paused=state.paused)
         if self._progress:
             self._progress(state.completion if view is PrintView.SPINNING_MODEL else None)

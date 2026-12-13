@@ -481,6 +481,50 @@ def test_spinning_model_follows_the_verified_run(
     preview.receive({"run": "", "phase": "idle", "expires": 0})
 
 
+def test_resuming_uses_the_rendered_strip_width(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Replace the pre-pause strip while preserving the frozen carriage position.
+
+    Args:
+        tmp_path: Isolated directory for the active print.
+        monkeypatch: Scoped clock, content registry and preview path.
+    """
+    now = 0.0
+    monkeypatch.setattr(current_print, "monotonic", lambda: now)
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "e" * 32 + "-pause"
+    build_assets(tmp_path / run)
+    preview = CurrentPrint()
+    lease = {"run": run, "phase": "ready", "size": 100, "expires": time() + 90}
+    preview.receive({**lease, "position": 20})
+    if worker := preview._refresh:
+        worker.join(timeout=3)
+
+    now = 1.0
+    preview.receive({**lease, "position": 50, "paused": True})
+    next(iter(preview))
+    paused = preview.get_content().copy()
+    assert np.count_nonzero(np.all(paused[60, :, :3] == AMBER, axis=1)) == 10
+
+    now += 15
+    preview.receive({**lease, "position": 50})
+    if worker := preview._refresh:
+        worker.join(timeout=3)
+
+    next(iter(preview))
+    resumed = preview.get_content().copy()
+    assert np.count_nonzero(np.all(resumed[60, :, :3] == AMBER, axis=1)) == 24
+    assert np.array_equal(paused[:60], resumed[:60])
+
+    now += 1
+    next(iter(preview))
+    assert np.any(resumed[:60] != preview.get_content()[:60])
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
+
+
 def test_pause_interrupt_resume_and_park(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
