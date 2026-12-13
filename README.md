@@ -61,11 +61,22 @@ Literally just a clock.
 
 ### Audio visualiser
 
-Select **Spectrum** (the default) or **Bass Jelly** with `select.mtrxpi_audio_visualiser_style` in Home Assistant. The retained MQTT command on `/mtrxpi/audio-visualiser/parameter/style` is the JSON string `"spectrum"` or `"bass_jelly"`. Both styles use the same `audio-visualiser` queue entry. The clock can draw over the animation, and higher-priority alerts interrupt playback until the display is available again.
+Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or send the corresponding retained JSON string to `/mtrxpi/audio-visualiser/parameter/style`. The controller reports the selected value on `/mtrxpi/audio-visualiser/parameter/style/state`. You can switch during playback. All styles use the same `audio-visualiser` queue entry, draw behind the clock and resume after higher-priority alerts.
 
-Bass Jelly uses the microphone or aux input. A kick contracts the bells and lifts the jellyfish. Sustained bass widens their glow, midrange gives the tentacles more movement and treble lights up individual bubbles. In silence they drift. Spectrum uses its own colour, frequency and position controls.
+| Home Assistant style | MQTT payload | Response to the microphone or aux input |
+| --- | --- | --- |
+| Spectrum (default) | `"spectrum"` | Maps frequency magnitudes to the configured colour gradient and focal points. |
+| Bass Jelly | `"bass_jelly"` | Jellyfish contract on kicks, glow with sustained bass and drift in silence. |
+| Dancing Penguins | `"dancing_penguins"` | Three penguins alternate feet and flap under an aurora. |
+| Dancing Aliens | `"dancing_aliens"` | Two disco partners mirror each other and raise both arms every fourth beat. |
+| Dancing Skeleton | `"dancing_skeleton"` | A skeleton kicks, points and chatters its teeth under a harvest moon. |
+| Alien Abduction | `"alien_abduction"` | A saucer lifts a cow with each kick. |
+| Disco Toast | `"disco_toast"` | Toast pops out on the beat and sings along to the midrange. |
+| The Watcher | `"the_watcher"` | Bass opens a floating eye above a candlelit staircase. |
+| Neon Drive | `"neon_drive"` | A sports car bounces and flares its exhaust on a neon highway. |
+| Prism Bloom | `"prism_bloom"` | Rotating petals expand with the bass and shimmer with the treble. |
 
-The audio processor reads `chunk_size` samples per update for both styles. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk and Bass Jelly applies a rolling 40 ms Hann window every 10 ms for 25 Hz frequency spacing. The processor writes one normalised FFT to the shared frame buffer per read.
+The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.
 
 ### Raining Grid
 

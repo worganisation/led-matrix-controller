@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from json import loads
+from json import dumps, loads
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
 
 import pytest
+from content.audio_visualiser import AudioVisualiser
 from content.dynamic_content import DynamicContent
 from content.setting import (
     FrequencySetting,
@@ -148,7 +149,18 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     assert sorter["command_template"] == "{{ slugify(value) | tojson }}"
     style = configs["mtrxpi_audio_visualiser_style"]
     assert style["default_entity_id"] == "select.mtrxpi_audio_visualiser_style"
-    assert style["options"] == ["Spectrum", "Bass Jelly"]
+    assert style["options"] == [
+        "Spectrum",
+        "Bass Jelly",
+        "Dancing Penguins",
+        "Dancing Aliens",
+        "Dancing Skeleton",
+        "Alien Abduction",
+        "Disco Toast",
+        "The Watcher",
+        "Neon Drive",
+        "Prism Bloom",
+    ]
     switch = configs["mtrxpi_sorter_randomize_algorithm"]
     assert switch["payload_on"] == switch["state_on"] == "true"
     assert switch["payload_off"] == switch["state_off"] == "false"
@@ -157,6 +169,38 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     assert text["value_template"] == "{{ value_json }}"
     assert "mtrxpi_combination_content" not in configs
     assert "mtrxpi_now_playing_track_metadata" not in configs
+
+
+def test_audio_style_commands_round_trip(mqtt_client: MqttClient) -> None:
+    """Apply the discovered choices through the MQTT callback and report each state.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
+    visualiser = AudioVisualiser()
+    setting = visualiser.settings["style"]
+    setting.matrix = Mock()
+    mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+    paho = cast("Mock", mqtt_client._client)
+    callback = paho.message_callback_add.call_args.args[1]
+    register_discovery(mqtt_client, [visualiser])
+    mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
+    config = next(
+        loads(call.args[1])
+        for call in paho.publish.call_args_list
+        if call.args[0] == "homeassistant/select/mtrxpi_audio_visualiser_style/config"
+    )
+
+    message = MQTTMessage(topic=config["command_topic"].encode())
+    message.retain = True
+    for label in reversed(config["options"]):
+        command = label.lower().replace(" ", "_")
+        message.payload = dumps(command).encode()
+        callback(paho, None, message)
+        assert visualiser.style.value == command
+        state = paho.publish.call_args
+        assert state.args == (config["state_topic"], dumps(command))
+        assert state.kwargs["retain"] is True
 
 
 def test_retained_commands_restore_scaled_state_without_feedback(
