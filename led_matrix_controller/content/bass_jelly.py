@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from functools import lru_cache
-from math import ceil, exp, sin, sqrt
+from math import sin, sqrt
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -13,6 +12,7 @@ from utils import const
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
+    from .audio_motion import AudioMotion
     from .base import GridView
 
 _X = np.arange(const.MATRIX_WIDTH)
@@ -49,113 +49,48 @@ _SPEED = 1 + 3 * _scatter(_BUBBLES)
 _COLUMNS = _scatter(_BUBBLES + 80) * 64
 
 
-def _level(
-    audio: NDArray[np.float64],
-    bin_hz: float,
-    low: int,
-    high: int,
-    gain: float,
-) -> float:
-    """Measure band energy while rejecting the quiet noise floor.
+def bass_jelly(motion: AudioMotion) -> GridView:
+    """Draw the surface, rising bubbles and swimmers from back to front.
 
     Args:
-        audio: Normalised positive-frequency FFT bins.
-        bin_hz: Frequency spacing of the bins.
-        low: Inclusive lower frequency in Hz.
-        high: Exclusive upper frequency in Hz.
-        gain: Sensitivity relative to the shared peak.
+        motion: Current audio levels and animation time.
 
     Returns:
-        Strength from zero to one.
+        One native-resolution RGBA frame.
     """
-    band = audio[ceil(low / bin_hz) : ceil(high / bin_hz)]
-    return min(1.0, max(0.0, float(np.linalg.norm(band)) - 0.025) * gain)
+    t = motion.elapsed
+    frame = _WATER.copy()
+    wave = np.sin(0.32 * _X + t) * 2 + np.sin(0.14 * _X - t * 1.8) * 1.5
+    surface = np.maximum(1, np.rint(2 + wave))
+    frame[surface > _Y, :3] = (8, 85, 134)
+    frame[np.rint(4 + wave).astype(int), _X, :3] = (18, 101, 148)
 
+    y = 63 - (_DEPTH + t * _SPEED) % 65
+    x = np.rint(_COLUMNS + 2 * np.sin(_BUBBLES + y * 0.2)).astype(int) % 64
+    rows = np.rint(y).astype(int) % 64
+    frame[rows, x, :3] = (32, 101, 143)
+    glint = sqrt(motion.treble) * np.maximum(0, np.cos(6 * t + _BUBBLES[::4])) ** 8
+    frame[rows[::4], x[::4], :3] = (107, 202, 231) + glint[:, None] * (148, 53, 24)
+    for offset in (-1, 1):
+        frame[(rows[::11] + 1) % 64, (x[::11] + offset) % 64, :3] = (55, 155, 191)
 
-def _follow(level: float, target: float, dt: float) -> float:
-    """Attack quickly and let the light fade between beats.
+    frame[(rows[::11] + 2) % 64, x[::11], :3] = (36, 114, 152)
 
-    Args:
-        level: Previous envelope.
-        target: Current band strength.
-        dt: Elapsed seconds.
+    _CYAN.draw(
+        frame,
+        motion,
+        10 + 2 * sin(t),
+        38 + 3 * sin(1.6 * t) + 4 * sin(0.18 * t + 1.8),
+    )
+    _VIOLET.draw(
+        frame,
+        motion,
+        55 + sin(0.7 * t),
+        21 + 3 * sin(t) + 5 * sin(0.14 * t + 1.8),
+    )
+    _PINK.draw(frame, motion, 32 + 3 * sin(0.84 * t), 26 + 3 * sin(1.7 * t))
 
-    Returns:
-        Smoothed band strength.
-    """
-    return target + (level - target) * exp(-dt / (0.045 if target > level else 0.24))
-
-
-@dataclass(slots=True)
-class BassJelly:
-    """Keep motion continuous across display ticks and priority interruptions."""
-
-    elapsed: float = 0
-    flow: float = 0
-    bass: float = 0
-    kick: float = 0
-    lift: float = 0
-    mids: float = 0
-    treble: float = 0
-
-    def advance(self, audio: NDArray[np.float64], bin_hz: float, dt: float) -> None:
-        """Use the bass attack for thrust and sustained energy for expansion.
-
-        Args:
-            audio: Normalised FFT magnitudes.
-            bin_hz: Frequency spacing in Hz.
-            dt: Elapsed playback seconds.
-        """
-        bass = _level(audio, bin_hz, 40, 180, 0.85)
-        onset = max(0.0, bass - self.bass - 0.08)
-        self.kick = max(self.kick * exp(-dt / 0.13), min(1.0, 1.6 * onset))
-        self.lift += (self.kick - self.lift) * (1 - exp(-dt / 0.09))
-
-        self.bass = _follow(self.bass, bass, dt)
-        self.mids = _follow(self.mids, _level(audio, bin_hz, 250, 2500, 1.6), dt)
-        self.treble = _follow(self.treble, _level(audio, bin_hz, 4000, 12000, 4), dt)
-        self.elapsed += dt
-        self.flow += dt * (1 + self.mids)
-
-    def render(self) -> GridView:
-        """Draw the surface, rising bubbles and swimmers from back to front.
-
-        Returns:
-            One native-resolution RGBA frame.
-        """
-        t = self.elapsed
-        frame = _WATER.copy()
-        wave = np.sin(0.32 * _X + t) * 2 + np.sin(0.14 * _X - t * 1.8) * 1.5
-        surface = np.maximum(1, np.rint(2 + wave))
-        frame[surface > _Y, :3] = (8, 85, 134)
-        frame[np.rint(4 + wave).astype(int), _X, :3] = (18, 101, 148)
-
-        y = 63 - (_DEPTH + t * _SPEED) % 65
-        x = np.rint(_COLUMNS + 2 * np.sin(_BUBBLES + y * 0.2)).astype(int) % 64
-        rows = np.rint(y).astype(int) % 64
-        frame[rows, x, :3] = (32, 101, 143)
-        glint = sqrt(self.treble) * np.maximum(0, np.cos(6 * t + _BUBBLES[::4])) ** 8
-        frame[rows[::4], x[::4], :3] = (107, 202, 231) + glint[:, None] * (148, 53, 24)
-        for offset in (-1, 1):
-            frame[(rows[::11] + 1) % 64, (x[::11] + offset) % 64, :3] = (55, 155, 191)
-
-        frame[(rows[::11] + 2) % 64, x[::11], :3] = (36, 114, 152)
-
-        _CYAN.draw(
-            frame,
-            self,
-            10 + 2 * sin(t),
-            38 + 3 * sin(1.6 * t) + 4 * sin(0.18 * t + 1.8),
-        )
-        _VIOLET.draw(
-            frame,
-            self,
-            55 + sin(0.7 * t),
-            21 + 3 * sin(t) + 5 * sin(0.14 * t + 1.8),
-        )
-        _PINK.draw(frame, self, 32 + 3 * sin(0.84 * t), 26 + 3 * sin(1.7 * t))
-
-        return frame
+    return frame
 
 
 class _Jellyfish:
@@ -229,7 +164,7 @@ class _Jellyfish:
     def _tentacles(
         self,
         rgb: GridView,
-        motion: BassJelly,
+        motion: AudioMotion,
         x: int,
         y: int,
         wide: int,
@@ -256,7 +191,7 @@ class _Jellyfish:
         gleam = np.sin(u * 13 - t * 4 + k) > _GLEAM_THRESHOLD
         rgb[yy, xx] = np.where(gleam[..., None], self.highlights, self.tails)
 
-    def draw(self, frame: GridView, motion: BassJelly, cx: float, cy: float) -> None:
+    def draw(self, frame: GridView, motion: AudioMotion, cx: float, cy: float) -> None:
         """Contract the bell, propel it upwards and trail the strands behind it.
 
         Args:

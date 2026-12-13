@@ -1,4 +1,4 @@
-"""Display the incoming audio as a spectrum or a school of jellyfish."""
+"""Display the incoming audio as a spectrum or a beat-driven scene."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ from utils import const, hex_to_rgba
 from utils.helpers import MAX_AUDIO_CHUNK_SIZE, AudioFrameBuffer, AudioStyle
 from wg_utilities.loggers import get_streaming_logger
 
-from .bass_jelly import BassJelly
+from .audio_motion import AudioMotion
+from .audio_scenes import render_scene
 from .dynamic_content import DynamicContent
 
 if TYPE_CHECKING:
@@ -39,8 +40,8 @@ class AudioVisualiser(DynamicContent):
     style: Annotated[AudioStyle, ParameterSetting(icon="mdi:waveform")] = (
         AudioStyle.SPECTRUM
     )
-    _jelly: BassJelly = field(default_factory=BassJelly, init=False, repr=False)
-    _jelly_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
+    _motion: AudioMotion = field(default_factory=AudioMotion, init=False, repr=False)
+    _scene_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
 
     low_freq_x: Annotated[
         int,
@@ -217,13 +218,13 @@ class AudioVisualiser(DynamicContent):
                 if frames is None or now - frames.timestamp > hold_seconds:
                     audio.fill(0)
 
-                if style is AudioStyle.BASS_JELLY:
-                    self._jelly.advance(audio, sample_rate / fft_size, now - previous)
+                if style is not AudioStyle.SPECTRUM:
+                    self._motion.advance(audio, sample_rate / fft_size, now - previous)
                     if now - last_draw >= 1 / 40:
-                        self._jelly_frame = self._jelly.render()
+                        self._scene_frame = render_scene(style, self._motion)
                         last_draw = now
                 else:
-                    self._jelly_frame = None
+                    self._scene_frame = None
                     audio_ints = np.clip(
                         audio * self.colormap_length,
                         0,
@@ -241,10 +242,10 @@ class AudioVisualiser(DynamicContent):
         """Return the last completed frame even during a concurrent style change.
 
         Returns:
-            Jellyfish RGBA pixels or the spectrum mapped through its chosen palette.
+            Scene pixels or the spectrum mapped through its chosen palette.
         """
-        if self._jelly_frame is not None:
-            return self._jelly_frame
+        if self._scene_frame is not None:
+            return self._scene_frame
 
         return DynamicContent.get_content(self)
 

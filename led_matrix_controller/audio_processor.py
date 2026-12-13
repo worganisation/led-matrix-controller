@@ -89,9 +89,7 @@ class AudioProcessor:
         """
         self.fft_size = style.fft_size(chunk_size, sample_rate)
         self._samples = np.zeros(self.fft_size)
-        self._window = (
-            np.hanning(self.fft_size) if style is AudioStyle.BASS_JELLY else None
-        )
+        self._window = np.hanning(self.fft_size) if style.windowed else None
         # Anchor quiet input to a -20 dBFS sine so room noise cannot drive a full pulse.
         self._floor = (
             float(self._window.sum()) * 32768 * 0.1 / 2
@@ -169,7 +167,7 @@ class AudioProcessor:
         capture = ExitStack()
         stream: pyaudio.Stream | None = None
         stream_config: tuple[int, int] | None = None
-        analysis_style: AudioStyle | None = None
+        windowed: bool | None = None
         frames = AudioFrameBuffer()
         try:
             while not self._shutdown.is_set():
@@ -208,16 +206,16 @@ class AudioProcessor:
 
                     capture.callback(stream.close)
                     stream_config = config
-                    analysis_style = None
+                    windowed = None
                     LOGGER.info("Audio stream configured: %s samples at %s Hz", *config)
 
                 if stream is None:
                     continue
 
                 chunk_size, sample_rate = config
-                if style != analysis_style:
+                if style.windowed != windowed:
                     self._configure_fft(style, chunk_size, sample_rate)
-                    analysis_style = style
+                    windowed = style.windowed
 
                 if stream.get_read_available() < chunk_size:
                     self._shutdown.wait(0.01)

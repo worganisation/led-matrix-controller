@@ -15,9 +15,11 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from content import Clock, Combination, GifViewer
+from content.audio_motion import AudioMotion
+from content.audio_scenes import render_scene
 from content.audio_visualiser import AudioVisualiser
 from content.base import StopType
-from content.bass_jelly import BassJelly
+from content.bass_jelly import bass_jelly
 from content.setting import ParameterSetting
 from models.matrix import Matrix
 from paho.mqtt.client import MQTTMessage
@@ -353,7 +355,7 @@ def test_jelly_kick_sustain_and_release(processor_module: ModuleType) -> None:
     """
     processor = processor_module.AudioProcessor()
     processor._configure_fft(AudioStyle.BASS_JELLY, 441, 44100)
-    motion = BassJelly()
+    motion = AudioMotion()
     bin_hz = 44100 / processor.fft_size
     bass = _tone(75, 100)
 
@@ -366,7 +368,7 @@ def test_jelly_kick_sustain_and_release(processor_module: ModuleType) -> None:
 
     assert motion.kick > 0.8
     initial_lift = motion.lift
-    contracted = motion.render()
+    contracted = bass_jelly(motion)
     for samples in bass[3:12]:
         motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
 
@@ -378,7 +380,7 @@ def test_jelly_kick_sustain_and_release(processor_module: ModuleType) -> None:
     assert spectrum.argmax() * bin_hz == 75
     assert motion.kick < 0.01
     assert motion.bass > 0.9
-    expanded = motion.render()
+    expanded = bass_jelly(motion)
     assert expanded.shape == (64, 64, 4)
     assert expanded[:, :, 0].sum() > contracted[:, :, 0].sum()
 
@@ -386,9 +388,9 @@ def test_jelly_kick_sustain_and_release(processor_module: ModuleType) -> None:
         motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
 
     assert motion.bass < 0.01
-    still = motion.render()
+    still = bass_jelly(motion)
     motion.advance(np.zeros_like(spectrum), bin_hz, 0.25)
-    assert np.any(motion.render() != still)
+    assert np.any(bass_jelly(motion) != still)
 
 
 @pytest.mark.parametrize("hz", [700, 7000])
@@ -401,7 +403,7 @@ def test_jelly_upper_bands(processor_module: ModuleType, hz: int) -> None:
     """
     processor = processor_module.AudioProcessor()
     processor._configure_fft(AudioStyle.BASS_JELLY, 480, 48000)
-    motion = BassJelly()
+    motion = AudioMotion()
     bin_hz = 48000 / processor.fft_size
     for samples in _tone(hz, 100, 48000):
         motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
@@ -412,9 +414,60 @@ def test_jelly_upper_bands(processor_module: ModuleType, hz: int) -> None:
         assert motion.flow > 1.8 * motion.elapsed
     else:
         assert motion.treble > 0.9
-        lit = motion.render()
+        lit = bass_jelly(motion)
         motion.treble = 0
-        assert 0 < np.any(lit != motion.render(), axis=-1).sum() <= 11
+        assert 0 < np.any(lit != bass_jelly(motion), axis=-1).sum() <= 11
+
+
+@pytest.mark.parametrize("style", [style for style in AudioStyle if style.windowed])
+def test_scene_responds_to_kick(processor_module: ModuleType, style: AudioStyle) -> None:
+    """Compare each scene with and without a bass burst at the same animation time.
+
+    Args:
+        processor_module: Capture pipeline with disconnected hardware and MQTT.
+        style: Animated style to exercise.
+    """
+    processor = processor_module.AudioProcessor()
+    processor._configure_fft(style, 441, 44100)
+    motion = AudioMotion()
+    for samples in np.vstack((_tone(75, 5), _tone(0, 5))):
+        motion.advance(
+            processor.normalise_magnitudes(samples),
+            44100 / processor.fft_size,
+            0.01,
+        )
+
+    active = render_scene(style, motion)
+    idle = render_scene(style, AudioMotion(elapsed=motion.elapsed, flow=motion.flow))
+    assert active.shape == (64, 64, 4)
+    assert 0 <= active.min() <= active.max() <= 255
+    assert np.all(active[:, :, 3] == 255)
+    assert np.count_nonzero(np.any(active != idle, axis=-1)) > 50
+
+
+def test_dance_steps_follow_attacks(processor_module: ModuleType) -> None:
+    """Step once for a sustained note and reverse on the next kick.
+
+    Args:
+        processor_module: Capture pipeline with disconnected hardware and MQTT.
+    """
+    processor = processor_module.AudioProcessor()
+    processor._configure_fft(AudioStyle.DANCING_PENGUINS, 441, 44100)
+    motion = AudioMotion()
+    for samples in _tone(75, 10):
+        motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
+
+    assert motion.swing > 0.8
+    for samples in np.vstack((_tone(75, 50), _tone(0, 70))):
+        motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
+
+    assert motion.beat == 1
+    assert abs(motion.swing) < 0.01
+    for samples in _tone(75, 10):
+        motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
+
+    assert motion.beat == 2
+    assert motion.swing < -0.8
 
 
 def test_style_switch_on_running_stream(
@@ -442,7 +495,12 @@ def test_style_switch_on_running_stream(
     select_window = callbacks[style.mqtt_topic]
     stream = processor_module.pyaudio.PyAudio.return_value.open.return_value
     tone = _tone(1000, 1).tobytes()
-    stream.read.side_effect = [tone, *(chunk.tobytes() for chunk in _tone(75, 4)), tone]
+    stream.read.side_effect = [
+        tone,
+        *(chunk.tobytes() for chunk in _tone(75, 4)),
+        _tone(0, 1).tobytes(),
+        tone,
+    ]
 
     def available() -> Iterator[int]:
         """Interleave commands and rendering with complete capture reads.
@@ -461,8 +519,19 @@ def test_style_switch_on_running_stream(
         yield 0
         yield from (441,) * 4
         next(animation)
-        assert visualiser._jelly.kick > 0.8
-        assert np.all(visualiser.get_content()[:, :, 3] == 255)
+        assert visualiser._motion.kick > 0.8
+        jelly = visualiser.get_content()
+        assert np.all(jelly[:, :, 3] == 255)
+
+        style.on_message("dancing_penguins")
+        select_window("dancing_penguins")
+        yield 0
+        yield 441
+        next(animation)
+        overlap = np.zeros(883)
+        assert frames.read(overlap, 1764, 44100)
+        assert overlap[3] > 0.5
+        assert np.any(visualiser.get_content() != jelly)
 
         style.on_message("spectrum")
         select_window("spectrum")
@@ -517,17 +586,20 @@ def test_missed_read_holds_briefly_then_expires(
         assert not visualiser.get_content().any()
 
 
-def test_jelly_and_clock_resume_after_doorbell(
+@pytest.mark.parametrize("style", [AudioStyle.BASS_JELLY, AudioStyle.DANCING_PENGUINS])
+def test_scene_and_clock_resume_after_doorbell(
     frames: helpers.AudioFrameBuffer,
     monkeypatch: pytest.MonkeyPatch,
     mqtt_client: MqttClient,
+    style: AudioStyle,
 ) -> None:
-    """Interrupt and resume a live jellyfish background with the clock in front.
+    """Interrupt and resume an animated background with the clock in front.
 
     Args:
         frames: Isolated audio transport.
         monkeypatch: Supply an in-memory matrix and run its queue synchronously.
         mqtt_client: Disconnected broker client.
+        style: Scene to preserve across the interruption.
     """
     monkeypatch.setattr("content.base._CONTENT_STORE", {})
     monkeypatch.setattr(
@@ -540,7 +612,7 @@ def test_jelly_and_clock_resume_after_doorbell(
         mqtt_client=mqtt_client,
         content_works_with={Clock: {AudioVisualiser}, AudioVisualiser: {Clock}},
     )
-    visualiser = AudioVisualiser(style=AudioStyle.BASS_JELLY)
+    visualiser = AudioVisualiser(style=style)
     clock = Clock()
     combination = Combination()
     alert = GifViewer(path=Path("alert/bell.gif"))
@@ -551,9 +623,22 @@ def test_jelly_and_clock_resume_after_doorbell(
     matrix.request_content({"id": clock.id, "priority": 15})
     matrix.current_content, parameters = matrix._get_next_content()
     assert matrix.current_content is combination
+
+    def check_clock_overlay() -> None:
+        """Check the clock pixels in place and the scene visible between the digits."""
+        digits = clock.get_content()
+        mask = digits[:, :, 3] > 0
+        assert mask.any()
+
+        x, y = clock.position
+        expected = visualiser.get_content().copy()
+        region = expected[y : y + clock.height, x : x + clock.width]
+        region[mask] = digits[mask]
+        np.testing.assert_array_equal(combination.get_content(), expected)
+
     with closing(iter(combination)) as animation:
         next(animation)
-        assert np.any(np.all(combination.get_content() == 255, axis=-1))
+        check_clock_overlay()
         matrix.request_content({"id": alert.id, "priority": 1})
         assert combination.stop_reason is StopType.PRIORITY
 
@@ -562,10 +647,11 @@ def test_jelly_and_clock_resume_after_doorbell(
     assert matrix._get_next_content()[0] is combination
     with closing(iter(combination)) as resumed:
         next(resumed)
+        check_clock_overlay()
         assert combination.content_ids == (visualiser.id, clock.id)
         assert visualiser.active
         assert clock.active
-        assert visualiser.style is AudioStyle.BASS_JELLY
+        assert visualiser.style is style
         assert visualiser.priority == 10
 
     matrix.current_content = None

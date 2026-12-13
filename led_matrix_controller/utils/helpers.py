@@ -122,6 +122,23 @@ class AudioStyle(StrEnum):
 
     SPECTRUM = auto()
     BASS_JELLY = auto()
+    DANCING_PENGUINS = auto()
+    DANCING_ALIENS = auto()
+    DANCING_SKELETON = auto()
+    ALIEN_ABDUCTION = auto()
+    DISCO_TOAST = auto()
+    THE_WATCHER = auto()
+    NEON_DRIVE = auto()
+    PRISM_BLOOM = auto()
+
+    @property
+    def windowed(self) -> bool:
+        """Identify scenes that use the rolling bass analysis.
+
+        Returns:
+            True for beat-driven animation and false for the raw spectrum.
+        """
+        return self is not AudioStyle.SPECTRUM
 
     def fft_size(self, chunk_size: int, sample_rate: int) -> int:
         """Keep the capture hop independent of the bass analysis window.
@@ -131,9 +148,9 @@ class AudioStyle(StrEnum):
             sample_rate: Samples per second.
 
         Returns:
-            Samples per transform, spanning at least 40 ms for Bass Jelly.
+            Samples per transform, spanning at least 40 ms for animated scenes.
         """
-        if self is AudioStyle.BASS_JELLY:
+        if self.windowed:
             return max(4, chunk_size, round(sample_rate * 0.04))
 
         return chunk_size
