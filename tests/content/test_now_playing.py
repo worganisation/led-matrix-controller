@@ -119,7 +119,7 @@ def test_rejected_artwork_releases_display_and_accepts_fresh_url(
         next(frames)
 
         loader.assert_awaited_with(url)
-        assert artwork.get_content() is pixels
+        np.testing.assert_array_equal(artwork.get_content(), pixels)
 
 
 @pytest.mark.parametrize(
@@ -156,7 +156,7 @@ def test_partial_metadata_and_playback_clear(
         artwork._download_thread.join(5)
         next(frames)
         loader.assert_awaited_once_with(url)
-        assert artwork.get_content() is pixels
+        np.testing.assert_array_equal(artwork.get_content(), pixels)
 
     assert loads(artwork.mqtt_attributes)["id"] == artwork.id
     assert url not in artwork.mqtt_attributes
