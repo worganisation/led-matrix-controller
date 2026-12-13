@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from datetime import datetime
 from functools import cache, lru_cache
 from math import cos, sin, tau
 from typing import TYPE_CHECKING
+from zoneinfo import ZoneInfo
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -19,6 +21,7 @@ _INK = "#090b22"
 _GOLD = "#ffbc60"
 _LIGHT = "#fff4c4"
 _HORIZON = 30
+_LONDON = ZoneInfo("Europe/London")
 _RUN_LENGTH = 17.0
 _AMBULANCE = 3
 _SHADOW_ROWS = 2
@@ -57,7 +60,33 @@ def _westminster(draw: ImageDraw.ImageDraw) -> None:
 
     draw.circle((18, 14), 4, "#281633")
     draw.circle((18, 14), 3, _LIGHT)
-    draw.line((18, 12, 18, 14, 20, 15), _INK)
+
+
+@lru_cache(maxsize=1)
+def _clock_hands(hour: int, minute: int) -> Image.Image:
+    """Shade neighbouring LEDs so the hands can move between whole pixels.
+
+    Args:
+        hour: Hour in London on a 24-hour clock.
+        minute: Minute within the hour.
+
+    Returns:
+        A seven-pixel square opacity mask for the illuminated dial.
+    """
+    scale = 9
+    centre = 7 * scale // 2
+    mask = Image.new("L", (7 * scale, 7 * scale))
+    draw = ImageDraw.Draw(mask)
+    hour_angle = tau * (hour % 12 + minute / 60) / 12
+    minute_angle = tau * minute / 60
+
+    for angle, length, width in ((hour_angle, 2, 11), (minute_angle, 3.25, 9)):
+        x = centre + round(length * scale * sin(angle))
+        y = centre - round(length * scale * cos(angle))
+        draw.line((centre, centre, x, y), 255, width)
+
+    draw.circle((centre, centre), scale // 2, 255)
+    return mask.resize((7, 7), Image.Resampling.BOX)
 
 
 def _terrace(draw: ImageDraw.ImageDraw, side: int) -> None:
@@ -418,6 +447,8 @@ def london_drive(motion: AudioMotion) -> Image.Image:
     """
     image = _street().copy()
     draw = ImageDraw.Draw(image)
+    now = datetime.now(_LONDON)
+    draw.bitmap((15, 11), _clock_hands(now.hour, now.minute), fill=_INK)
 
     for i in range(16):
         angle = tau * i / 16 + motion.flow * 0.18

@@ -1,11 +1,14 @@
-"""Exercise London Drive's oncoming traffic on the audio travel clock."""
+"""Check the London Drive clock tower and oncoming traffic."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from itertools import groupby, pairwise
 from operator import itemgetter
 from typing import TYPE_CHECKING
+from unittest.mock import patch
 
+import numpy as np
 from content.audio_motion import AudioMotion
 from content.audio_scenes import london
 from PIL import Image
@@ -13,6 +16,27 @@ from utils.config import SETTINGS
 
 if TYPE_CHECKING:
     import pytest
+
+
+def test_big_ben_follows_london_time_with_the_music_paused() -> None:
+    """Read both hands across half an hour and the switch from GMT to BST."""
+    motion = AudioMotion()
+    with patch.object(london, "datetime") as clock:
+        clock.now.side_effect = datetime(2026, 1, 1, 15, tzinfo=UTC).astimezone
+        three = np.asarray(london.london_drive(motion).getchannel("R"))
+        clock.now.side_effect = datetime(2026, 1, 1, 15, 30, tzinfo=UTC).astimezone
+        half_past = np.asarray(london.london_drive(motion).getchannel("R"))
+        clock.now.side_effect = datetime(2026, 7, 1, 15, tzinfo=UTC).astimezone
+        four = np.asarray(london.london_drive(motion).getchannel("R"))
+
+    # The long hand points up on the hour and down at half past.
+    assert three[11, 18] < three[17, 18]
+    assert half_past[17, 18] < half_past[11, 18]
+    assert four[11, 18] < four[17, 18]
+
+    # The short hand moves clockwise from three towards four.
+    assert three[14, 19] < half_past[14, 19] < four[14, 19]
+    assert three[15, 19] > half_past[15, 19] > four[15, 19]
 
 
 def test_traffic_shuffles_without_repeating_at_the_join(
