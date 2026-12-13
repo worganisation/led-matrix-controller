@@ -316,7 +316,24 @@ class Setting(Generic[S]):
         return self
 
     def validate_payload(self, raw_payload: S) -> S:
-        """Check that the incoming payload is a valid value for this Setting."""
+        """Validate and convert a decoded setting command.
+
+        Args:
+            raw_payload: Decoded MQTT value.
+
+        Returns:
+            The validated value in the setting's declared type.
+
+        Raises:
+            InvalidPayloadError: The value cannot be accepted by this setting.
+        """
+        if isinstance(raw_payload, bool) and self.type_ in {int, float}:
+            raise InvalidPayloadError(
+                raw_payload=raw_payload,
+                strict=self.strict,
+                coerced=raw_payload,
+            )
+
         if isinstance(raw_payload, self.type_) and self.type_ not in {int, float}:
             if self.validator and not self.validator(raw_payload):
                 raise InvalidPayloadError(
