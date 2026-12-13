@@ -5,12 +5,22 @@ from __future__ import annotations
 from dataclasses import replace
 
 import numpy as np
+import pytest
 from content.audio_motion import AudioMotion
 from content.audio_scenes.dancers import dancing_aliens
 
 
-def test_alien_routines_alternate_with_classic_steps() -> None:
-    """Show four distinct routines, returning to the basic steps between them."""
+@pytest.mark.parametrize(("grooviness", "interval"), [(74, 16), (75, 8)])
+def test_alien_routines_alternate_with_classic_steps(
+    grooviness: int,
+    interval: int,
+) -> None:
+    """Rotate through all the routines with regular steps in between.
+
+    Args:
+        grooviness: Slider setting on either side of the frequency change.
+        interval: Beats between the starts of consecutive routines.
+    """
     motion = AudioMotion(
         elapsed=1.2,
         _last_beat=1,
@@ -31,18 +41,29 @@ def test_alien_routines_alternate_with_classic_steps() -> None:
         """
         poses = []
         for beat in range(start, start + 4):
-            pixels = np.asarray(dancing_aliens(replace(motion, beat=beat), 100))
+            pixels = np.asarray(dancing_aliens(replace(motion, beat=beat), grooviness))
             green = np.all(pixels == (147, 250, 69), axis=-1)
             pink = np.all(pixels == (255, 131, 222), axis=-1)
+            assert green.any()
+            assert pink.any()
             poses.append((green | pink).tobytes())
 
         return tuple(poses)
 
     basic = phrase(1)
-    assert all(phrase(start) == basic for start in (9, 17, 25, 33))
-    assert len({basic, phrase(5), phrase(13), phrase(21), phrase(29)}) == 5
-    assert len(set(phrase(21))) == 4
-    assert phrase(37) == phrase(5)
+    routine_count = 12
+    routines = []
+    for cycle in range(routine_count + 1):
+        first = cycle * interval + 1
+        cue = first + interval - 4
+        for start in range(first, cue, 4):
+            assert phrase(start) == basic
+
+        routines.append(phrase(cue))
+
+    assert len({basic, *routines[:-1]}) == routine_count + 1
+    assert len(set(routines[2])) == 4
+    assert routines[-1] == routines[0]
 
 
 def test_alien_routine_settles_when_the_music_stops() -> None:

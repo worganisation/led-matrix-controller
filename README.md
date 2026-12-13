@@ -89,7 +89,9 @@ The audio processor reads `chunk_size` samples per update. At the default 44,100
 
 Select **Dancing Aliens** on the Audio tab and adjust **Grooviness** (`number.mtrxpi_audio_visualiser_alien_grooviness`). At 0% the pair bob and mark time. At 50% (the default) they lift alternate knees and throw both arms up every fourth beat. Turn it higher for more pronounced disco points, side kicks and star jumps.
 
-Above 50%, the pair rotate through Walk Like an Egyptian, Thriller arms, Y–M–C–A and the Dab. Each routine lasts four detected kicks. At 51–74% they dance twelve regular steps between routines. From 75% up they alternate four regular steps with four beats of choreography. In silence they settle back into a gentle bob.
+Above 50%, the pair add a four-beat routine after every twelve regular steps. From 75% up they alternate four regular steps with four beats of choreography. Each step follows a detected kick. In silence they settle back into a gentle bob.
+
+The routines cycle through Walk Like an Egyptian, Thriller arms, Y–M–C–A, the Dab, Running Man, the Sprinkler, the Can-can, a breakdance freeze, the Floss, the Worm, a high and low five, and a toe-touch jump.
 
 For MQTT, send a retained integer from 0 to 100 to `/mtrxpi/audio-visualiser/parameter/alien-grooviness`. The controller reports the value on the same topic with `/state` appended. This setting only affects Dancing Aliens.
 
