@@ -130,6 +130,7 @@ class AudioStyle(StrEnum):
     THE_WATCHER = auto()
     NEON_DRIVE = auto()
     PRISM_BLOOM = auto()
+    KAIJU_CLASH = auto()
 
     @property
     def windowed(self) -> bool:

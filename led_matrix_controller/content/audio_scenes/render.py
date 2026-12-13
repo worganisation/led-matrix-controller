@@ -10,6 +10,7 @@ from utils.helpers import AudioStyle
 
 from .dancers import dancing_aliens, dancing_penguins, dancing_skeleton
 from .encounters import alien_abduction, disco_toast
+from .kaiju import kaiju_clash
 from .visions import neon_drive, prism_bloom, the_watcher
 
 if TYPE_CHECKING:
@@ -25,6 +26,7 @@ _SCENES = {
     AudioStyle.THE_WATCHER: the_watcher,
     AudioStyle.NEON_DRIVE: neon_drive,
     AudioStyle.PRISM_BLOOM: prism_bloom,
+    AudioStyle.KAIJU_CLASH: kaiju_clash,
 }
 
 

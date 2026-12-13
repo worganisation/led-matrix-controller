@@ -445,6 +445,31 @@ def test_scene_responds_to_kick(processor_module: ModuleType, style: AudioStyle)
     assert np.count_nonzero(np.any(active != idle, axis=-1)) > 50
 
 
+def test_kaiju_breath_crosses_the_skyline_on_sustained_bass(
+    processor_module: ModuleType,
+) -> None:
+    """Check that a held bass note lights the space between the monsters, then fades.
+
+    Args:
+        processor_module: Capture pipeline with disconnected hardware and MQTT.
+    """
+    style = AudioStyle.KAIJU_CLASH
+    processor = processor_module.AudioProcessor()
+    processor._configure_fft(style, 441, 44100)
+    motion = AudioMotion()
+
+    for samples in _tone(75, 80):
+        motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
+
+    lit = render_scene(style, motion)
+    for samples in _tone(0, 120):
+        motion.advance(processor.normalise_magnitudes(samples), 25, 0.01)
+
+    idle = render_scene(style, motion)
+    assert motion.beat == 1
+    assert lit[23:36, 26:34, 2].mean() > idle[23:36, 26:34, 2].mean() + 40
+
+
 def test_dance_steps_follow_attacks(processor_module: ModuleType) -> None:
     """Step once for a sustained note and reverse on the next kick.
 
