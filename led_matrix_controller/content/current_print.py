@@ -8,6 +8,7 @@ from collections.abc import (
     Callable,  # ruff: ignore[typing-only-standard-library-import] — DynamicContent resolves dataclass hints at runtime.
 )
 from dataclasses import dataclass, field
+from enum import StrEnum, auto
 from threading import RLock, Timer
 from time import monotonic, time
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
@@ -16,7 +17,7 @@ import numpy as np
 from content.base import GridView, StopType
 from content.dynamic_content import DynamicContent
 from content.setting import ParameterSetting
-from print_preview.bed import PARK_FRAMES, prepare_frames
+from print_preview.bed import PARK_FRAMES, prepare_frames, spinning_frames
 from print_preview.protocol import ACTIVE_POLL, DIRECTORY, STATE_TOPIC
 from pydantic import BaseModel, Field, ValidationError
 
@@ -30,6 +31,14 @@ LOGGER = logging.getLogger(__name__)
 COLOUR_TOPIC = "prusa/preview/colour"
 CHANNEL_MAX = 255
 MINT = (101, 255, 222)
+MODEL_TURN_SECONDS = 4
+
+
+class PrintView(StrEnum):
+    """Selectable views of the same verified print."""
+
+    LIVE_PRINT_BED = auto()
+    SPINNING_MODEL = auto()
 
 
 class PreviewState(BaseModel):
@@ -49,12 +58,13 @@ class Playback:
     """A prepared sequence and its own clock, independent of queue selection."""
 
     frames: tuple[NDArray[np.uint8], ...]
+    view: PrintView
     finished: bool
     started: float
     frozen: float | None = None
 
     def set_paused(self, *, paused: bool) -> None:
-        """Suspend or resume the carriage clock without jumping ahead.
+        """Suspend or resume the preview clock without jumping ahead.
 
         Args:
             paused: Whether OctoPrint has suspended this job.
@@ -66,13 +76,16 @@ class Playback:
             self.frozen = None
 
     def frame(self) -> NDArray[np.uint8]:
-        """Play each confirmed move once, then hold or loop the finished orbit.
+        """Play the selected orbit or advance through a confirmed movement interval.
 
         Returns:
             Ready-to-display panel pixels.
         """
         frames = self.frames
         elapsed = (self.frozen if self.frozen is not None else monotonic()) - self.started
+        if self.view is PrintView.SPINNING_MODEL:
+            return frames[int(elapsed * len(frames) / MODEL_TURN_SECONDS) % len(frames)]
+
         if not self.finished:
             # Keep this interval on its original clock when the slider changes.
             index = int(elapsed * len(frames) / ACTIVE_POLL)
@@ -87,9 +100,13 @@ class Playback:
 
 @dataclass(slots=True, kw_only=True)
 class CurrentPrint(DynamicContent):
-    """Play only the bed belonging to the currently confirmed print."""
+    """Show the live bed or the complete model of the currently confirmed print."""
 
     IS_OPAQUE: ClassVar[bool] = True
+    view: Annotated[
+        PrintView,
+        ParameterSetting(icon="mdi:printer-3d", invoke_settings_callback=True),
+    ] = PrintView.LIVE_PRINT_BED
     size: Annotated[
         int,
         ParameterSetting(
@@ -266,7 +283,10 @@ class CurrentPrint(DynamicContent):
 
             if self._playback:
                 self._playback.set_paused(paused=state.paused)
-            elif self._progress:
+
+            if self._progress and (
+                not self._playback or self._playback.view is PrintView.SPINNING_MODEL
+            ):
                 self._progress(state.completion)
 
             if (
@@ -286,8 +306,7 @@ class CurrentPrint(DynamicContent):
             state: Latest report for the same run and asset.
         """
         if (
-            state.paused
-            or state.phase != "ready"
+            state.phase != "ready"
             or start is None
             or state.position is None
             or not start < state.position <= (state.size or 0)
@@ -295,8 +314,13 @@ class CurrentPrint(DynamicContent):
             self._schedule()
             return
 
+        if self.view is PrintView.SPINNING_MODEL:
+            return
+
         # The worker picks up the latest position after publishing its current batch.
-        if not self._refresh or not self._refresh.is_alive():
+        if state.paused:
+            self._schedule()
+        elif not self._refresh or not self._refresh.is_alive():
             self._schedule(start)
 
     def _expire(self, state: PreviewState) -> None:
@@ -331,12 +355,12 @@ class CurrentPrint(DynamicContent):
                 self._progress(self._state.completion)
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
-        """Rebuild scaled pixels after a size change, preserving print and clock state.
+        """Prepare the selected view at the latest confirmed position and size.
 
         Args:
             update_setting: Changed content setting.
         """
-        if update_setting == "size":
+        if update_setting in {"view", "size"}:
             with self._lock:
                 self._schedule()
 
@@ -392,20 +416,25 @@ class CurrentPrint(DynamicContent):
         if state.position is None or not state.size:
             return
 
+        directory = DIRECTORY / state.run
+        view = self.view
         finished = state.phase == "finished"
         try:
-            frames = prepare_frames(
-                DIRECTORY / state.run,
-                state.position,
-                state.size,
-                colour,
-                size,
-                finished=finished,
-                frame_rate=self.frame_rate,
-                previous_position=previous_position if not finished else None,
-            )
+            if view is PrintView.SPINNING_MODEL:
+                frames = spinning_frames(directory, colour, size)
+            else:
+                frames = prepare_frames(
+                    directory,
+                    state.position,
+                    state.size,
+                    colour,
+                    size,
+                    finished=finished,
+                    frame_rate=self.frame_rate,
+                    previous_position=previous_position if not finished else None,
+                )
         except (ValueError, OSError, IndexError, EOFError):
-            LOGGER.warning("Cannot load print bed")
+            LOGGER.warning("Cannot load print view %s", view)
             with self._lock:
                 if generation == self._generation:
                     self._drop_frames()
@@ -421,19 +450,24 @@ class CurrentPrint(DynamicContent):
 
             self._refresh = None
             previous = self._playback
-            if previous and previous.finished and finished:
+            spinning = view is PrintView.SPINNING_MODEL
+            if (
+                previous
+                and previous.view is view
+                and (spinning or (previous.finished and finished))
+            ):
                 previous.frames = frames
                 return
 
-            self._playback = Playback(frames, finished, monotonic())
+            self._playback = Playback(frames, view, finished, monotonic())
             self._playback.set_paused(paused=self._state.paused)
-            if previous is None:
-                if self._progress:
-                    self._progress(None)
-                if self._queue:
-                    self._queue(4)
+            if self._progress:
+                self._progress(self._state.completion if spinning else None)
 
-            if self._state.position != state.position:
+            if previous is None and self._queue:
+                self._queue(4)
+
+            if not spinning and self._state.position != state.position:
                 self._schedule(state.position)
 
     def refresh_content(self) -> Generator[None, None, None]:

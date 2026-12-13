@@ -304,6 +304,121 @@ def test_frame_rate_applies_to_next_confirmed_interval(
     preview.receive({"run": "", "phase": "idle", "expires": 0})
 
 
+def test_switch_views_during_print(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Spin the complete part and return to the latest deposit without requeueing.
+
+    Args:
+        tmp_path: Temporary directory for one job's shared assets.
+        monkeypatch: Local clock, content registry and preview directory.
+    """
+    now = 0.0
+    monkeypatch.setattr(current_print, "monotonic", lambda: now)
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "a" * 32 + "-model"
+    build_assets(tmp_path / run)
+    preview = CurrentPrint()
+    queue = Mock()
+    progress = Mock()
+    preview.attach(Mock(), queue, progress)
+    view = preview.settings["view"]
+    view.matrix = Mock()
+    lease = {"run": run, "phase": "ready", "size": 100, "expires": time() + 90}
+
+    def display() -> NDArray[np.int_]:
+        """Wait for the current view and sample a display tick.
+
+        Returns:
+            A copy of the compositable preview.
+        """
+        if refresh := preview._refresh:
+            refresh.join(timeout=3)
+
+        next(iter(preview))
+        return preview.get_content().copy()
+
+    preview.receive({**lease, "position": 20, "completion": 15})
+    assert tuple(display()[60, 10, :3]) == AMBER
+
+    view.on_message("spinning_model")
+    first = display()
+    progress.assert_called_with(15)
+    assert tuple(first[10, 10, :3]) == current_print.MINT
+    assert tuple(first[10, 53, :3]) == (0, 0, 0)
+    rotation = preview._playback
+    assert rotation is not None
+    frames = rotation.frames
+
+    now = 2.1
+    advanced = {**lease, "position": 70, "completion": 65}
+    preview.receive({**advanced, "paused": True})
+    paused = display()
+    assert tuple(paused[10, 53, :3]) == current_print.MINT
+    assert preview._playback is rotation
+    assert rotation.frames is frames
+    progress.assert_called_with(65)
+    now += 10
+    assert np.array_equal(display(), paused)
+
+    preview.receive(advanced)
+    now += 2
+    assert np.array_equal(display(), first)
+    view.on_message("live_print_bed")
+    bed_frame = display()
+    assert tuple(bed_frame[26, 22, :3]) == current_print.MINT
+    assert tuple(bed_frame[60, 30, :3]) == AMBER
+    progress.assert_called_with(None)
+    queue.assert_called_once_with(4)
+
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
+
+
+def test_spinning_model_follows_the_verified_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep the chosen view through success and release it on an unready new job.
+
+    Args:
+        tmp_path: Temporary directory for one job's shared assets.
+        monkeypatch: Local content registry and preview directory.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "b" * 32 + "-model"
+    build_assets(tmp_path / run)
+    preview = CurrentPrint(view=current_print.PrintView.SPINNING_MODEL, size=50)
+    preview._rgb("255,0,0")
+    queue = Mock()
+    progress = Mock()
+    preview.attach(Mock(), queue, progress)
+    lease = {"run": run, "phase": "ready", "size": 100, "expires": time() + 90}
+    preview.receive({**lease, "position": 90, "completion": 88})
+    if refresh := preview._refresh:
+        refresh.join(timeout=3)
+
+    playback = preview._playback
+    assert playback is not None
+    assert tuple(playback.frames[0][21, 21]) == (255, 0, 0, 255)
+    assert tuple(playback.frames[0][10, 10]) == (0, 0, 0, 255)
+
+    preview.receive({**lease, "phase": "finished", "position": 100})
+    if refresh := preview._refresh:
+        refresh.join(timeout=3)
+
+    assert preview._playback is playback
+    progress.assert_called_with(None)
+    preview.receive({**lease, "run": "c" * 32 + "-other", "phase": "thumbnail"})
+    queue.assert_called_with(None)
+    with pytest.raises(StopIteration):
+        next(iter(preview))
+
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
+
+
 def test_pause_interrupt_resume_and_park(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
