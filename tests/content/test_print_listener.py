@@ -18,7 +18,7 @@ from PIL import Image
 from print_preview import listener
 from print_preview.listener import Event, JobFile, Listener
 from print_preview.protocol import IMAGE_TOPIC
-from print_preview.render import read_print
+from print_preview.render import camera, motion, read_print
 from yarl import URL
 
 if TYPE_CHECKING:
@@ -365,19 +365,29 @@ def test_completion_requires_the_same_run(
 
 
 def test_byte_offsets_follow_model_extrusions(tmp_path: Path) -> None:
-    """Count original bytes, ignoring travel, skirt and retractions.
+    """Index original bytes and include travel time without depositing extra material.
 
     Args:
         tmp_path: Private directory for a short synthetic toolpath.
     """
     path = tmp_path / "part.gcode"
     first = (
-        "; café\r\nM83\r\n;TYPE:Skirt/Brim\r\nG1 X20 E1\r\nG1 Z0.2\r\n"
+        "; café\r\nM83\r\n;TYPE:Skirt/Brim\r\nG1 X20 E1 F600\r\nG1 Z0.2\r\n"
         ";TYPE:External perimeter\r\nG1 X30 E1\r\n"
     ).encode()
-    second = b"G1 X40 E-1\nG1 Y30\n;TYPE:Internal infill\nG1 X20 E1\n"
+    second = b"G1 X40 E-1\nG1 F1800\nG1 Y30\n;TYPE:Internal infill\nG1 X20 E1 F600\n"
     path.write_bytes(first + second + b"G1 X90\n")
-    roads, offsets = read_print(path)
+    roads, offsets, times = read_print(path)
 
     assert offsets.tolist() == [len(first), len(first + second)]
     assert roads[:, (0, 1, 3, 4)].tolist() == [[20, 0, 30, 0], [40, 30, 20, 30]]
+    assert times[0].tolist() == pytest.approx([2.02, 3.02])
+    assert times[1].tolist() == pytest.approx([5.02, 7.02])
+
+    poses = motion(roads, offsets, times, camera(roads))
+    assert poses["seconds"].tolist() == pytest.approx([3.02, 5.02, 7.02])
+    assert poses["offset"].tolist() == [
+        len(first),
+        len(first + second) - 1,
+        len(first + second),
+    ]
