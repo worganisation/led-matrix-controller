@@ -161,6 +161,7 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
         "Neon Drive",
         "Prism Bloom",
         "Kaiju Clash",
+        "Rave",
     ]
     switch = configs["mtrxpi_sorter_randomize_algorithm"]
     assert switch["payload_on"] == switch["state_on"] == "true"

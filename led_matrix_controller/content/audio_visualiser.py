@@ -18,6 +18,19 @@ from wg_utilities.loggers import get_streaming_logger
 
 from .audio_motion import AudioMotion
 from .audio_scenes import render_scene
+from .audio_scenes.rave.looks import (
+    PRESETS,
+    PRINTWORKS,
+    Crowd,
+    Lighting,
+    Look,
+    Palette,
+    Preset,
+    Rave,
+    Stage,
+    Venue,
+    random_look,
+)
 from .dynamic_content import DynamicContent
 
 if TYPE_CHECKING:
@@ -25,6 +38,7 @@ if TYPE_CHECKING:
 
 
 LOGGER = get_streaming_logger(__name__)
+_RAVE_PARTS: Final = tuple(f"rave_{part}" for part in Look._fields)
 
 HEX_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^#?[0-9A-F]{6}(?:[0-9A-F]{2})?$",
@@ -42,6 +56,62 @@ class AudioVisualiser(DynamicContent):
     )
     _motion: AudioMotion = field(default_factory=AudioMotion, init=False, repr=False)
     _scene_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
+    _rave: Rave = field(init=False, repr=False)
+
+    rave_preset: Annotated[
+        Preset,
+        ParameterSetting(
+            icon="mdi:music-box-multiple",
+            invoke_settings_callback=True,
+            retain_command=False,
+        ),
+    ] = field(init=False, default=Preset.PRINTWORKS)
+    rave_venue: Annotated[
+        Venue,
+        ParameterSetting(icon="mdi:warehouse", invoke_settings_callback=True),
+    ] = PRINTWORKS.venue
+    rave_crowd: Annotated[
+        Crowd,
+        ParameterSetting(icon="mdi:account-group", invoke_settings_callback=True),
+    ] = PRINTWORKS.crowd
+    rave_stage: Annotated[
+        Stage,
+        ParameterSetting(icon="mdi:theater", invoke_settings_callback=True),
+    ] = PRINTWORKS.stage
+    rave_lighting: Annotated[
+        Lighting,
+        ParameterSetting(icon="mdi:spotlight-beam", invoke_settings_callback=True),
+    ] = PRINTWORKS.lighting
+    rave_palette: Annotated[
+        Palette,
+        ParameterSetting(icon="mdi:palette", invoke_settings_callback=True),
+    ] = PRINTWORKS.palette
+    rave_minimum_brightness: Annotated[
+        int,
+        ParameterSetting(
+            minimum=0,
+            maximum=100,
+            unit_of_measurement="%",
+            display_mode="slider",
+            icon="mdi:brightness-4",
+            invoke_settings_callback=True,
+        ),
+    ] = 20
+    rave_beat_intensity: Annotated[
+        int,
+        ParameterSetting(
+            minimum=0,
+            maximum=100,
+            unit_of_measurement="%",
+            display_mode="slider",
+            icon="mdi:pulse",
+            invoke_settings_callback=True,
+        ),
+    ] = 100
+    rave_shuffle: Annotated[
+        bool,
+        ParameterSetting(icon="mdi:shuffle", invoke_settings_callback=True),
+    ] = False
 
     low_freq_x: Annotated[
         int,
@@ -179,8 +249,94 @@ class AudioVisualiser(DynamicContent):
         """Initialize the audio visualiser."""
         DynamicContent.__post_init__(self)
 
+        self._rave = Rave(
+            self._look(),
+            self.rave_minimum_brightness,
+            self.rave_beat_intensity,
+        )
+        self.rave_preset = self._rave.look.preset
         self.update_colormap()
         self.update_frequency_foci()
+
+    def _look(self) -> Look:
+        """Snapshot the independently selected parts of the venue.
+
+        Returns:
+            The composition to render.
+        """
+        return Look(
+            self.rave_venue,
+            self.rave_crowd,
+            self.rave_stage,
+            self.rave_lighting,
+            self.rave_palette,
+        )
+
+    def _update_rave(self, slug: str) -> None:
+        """Recall a complete show or identify a mix from its retained parts.
+
+        Args:
+            slug: Name of the changed Rave control.
+        """
+        if slug == "rave_preset":
+            self._rave.played = 0
+            if self.rave_preset == Preset.CUSTOM:
+                return
+
+            look = (
+                random_look(self._rave.look)
+                if self.rave_preset == Preset.RANDOM
+                else PRESETS[self.rave_preset]
+            )
+            self._rave.look = look
+            self.rave_preset = look.preset
+            for part, value in zip(_RAVE_PARTS, look, strict=True):
+                if self.settings[part].value != value:
+                    self.update_setting(part, value)
+
+        elif slug in _RAVE_PARTS:
+            # Recall publishes each constituent command after installing the whole look.
+            if self.settings[slug].value != getattr(
+                self._rave.look,
+                slug.removeprefix("rave_"),
+            ):
+                self._rave.played = 0
+                self._rave.look = self._look()
+                self.rave_preset = self._rave.look.preset
+                self.settings["rave_preset"].publish_state()
+
+        elif slug == "rave_shuffle":
+            self._rave.played = 0
+        else:
+            self._rave.minimum = self.rave_minimum_brightness
+            self._rave.intensity = self.rave_beat_intensity
+
+    def _advance_scene(
+        self,
+        style: AudioStyle,
+        audio: NDArray[np.float64],
+        bin_hz: float,
+        dt: float,
+    ) -> None:
+        """Follow the live audio and shuffle only during active Rave playback.
+
+        Args:
+            style: Active scene.
+            audio: Latest normalised transform.
+            bin_hz: Bin spacing in Hz.
+            dt: Elapsed playback seconds.
+        """
+        previous_beat = self._motion.beat
+        self._motion.advance(audio, bin_hz, dt)
+        if style is AudioStyle.RAVE and (
+            preset := self._rave.advance(
+                self._motion,
+                dt,
+                kick=previous_beat != self._motion.beat,
+                shuffle=self.rave_shuffle,
+            )
+        ):
+            self.settings["rave_preset"].on_message(preset)
 
     def refresh_content(self) -> Generator[None, None, None]:
         """Consume the latest matching transform without waiting for capture.
@@ -219,9 +375,14 @@ class AudioVisualiser(DynamicContent):
                     audio.fill(0)
 
                 if style is not AudioStyle.SPECTRUM:
-                    self._motion.advance(audio, sample_rate / fft_size, now - previous)
+                    self._advance_scene(
+                        style,
+                        audio,
+                        sample_rate / fft_size,
+                        now - previous,
+                    )
                     if now - last_draw >= 1 / 40:
-                        self._scene_frame = render_scene(style, self._motion)
+                        self._scene_frame = render_scene(style, self._motion, self._rave)
                         last_draw = now
                 else:
                     self._scene_frame = None
@@ -250,8 +411,14 @@ class AudioVisualiser(DynamicContent):
         return DynamicContent.get_content(self)
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
-        """Update the colormap."""
-        if update_setting in {
+        """Apply a setting to the affected renderer.
+
+        Args:
+            update_setting: Name of the setting that changed.
+        """
+        if update_setting and update_setting.startswith("rave_"):
+            self._update_rave(update_setting)
+        elif update_setting in {
             "low_magnitude_hex_color",
             "high_magnitude_hex_color",
             "colormap_length",

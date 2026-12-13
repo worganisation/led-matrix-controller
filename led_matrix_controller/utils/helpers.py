@@ -131,6 +131,7 @@ class AudioStyle(StrEnum):
     NEON_DRIVE = auto()
     PRISM_BLOOM = auto()
     KAIJU_CLASH = auto()
+    RAVE = auto()
 
     @property
     def windowed(self) -> bool:
