@@ -80,6 +80,14 @@ class Preset(StrEnum):
     HEADLINER = auto()
     GOLDEN_HOUR = auto()
     AFTER_DARK = auto()
+    BLOOD_MOON = auto()
+    ICE_PALACE = auto()
+    ACID_HOUSE = auto()
+    DESERT_BLOOM = auto()
+    WHITE_NOISE = auto()
+    PRISM = auto()
+    MIDNIGHT_MASS = auto()
+    STARGAZER = auto()
     RANDOM = auto()
     CUSTOM = auto()
 
@@ -206,6 +214,62 @@ PRESETS: Final = {
         Crowd.ON_SHOULDERS,
         Stage.PYRAMID,
         Lighting.LASER_TUNNEL,
+        Palette.MIDNIGHT,
+    ),
+    Preset.BLOOD_MOON: Look(
+        Venue.THE_VOID,
+        Crowd.HANDS_UP,
+        Stage.ECLIPSE,
+        Lighting.BLACKOUT,
+        Palette.INFERNO,
+    ),
+    Preset.ICE_PALACE: Look(
+        Venue.CATHEDRAL,
+        Crowd.SPARSE,
+        Stage.MONOLITH,
+        Lighting.HYPNOTIC,
+        Palette.ICE_BLUE,
+    ),
+    Preset.ACID_HOUSE: Look(
+        Venue.PRESS_HALLS,
+        Crowd.ON_SHOULDERS,
+        Stage.LED_WALL,
+        Lighting.LASER_TUNNEL,
+        Palette.ACID_GREEN,
+    ),
+    Preset.DESERT_BLOOM: Look(
+        Venue.OUTDOOR_FESTIVAL,
+        Crowd.SPARSE,
+        Stage.DJ_BOOTH,
+        Lighting.HYPNOTIC,
+        Palette.SUNSET,
+    ),
+    Preset.WHITE_NOISE: Look(
+        Venue.WAREHOUSE,
+        Crowd.SPARSE,
+        Stage.GIANT_EYE,
+        Lighting.BLACKOUT,
+        Palette.MONOCHROME,
+    ),
+    Preset.PRISM: Look(
+        Venue.WAREHOUSE,
+        Crowd.PACKED,
+        Stage.PYRAMID,
+        Lighting.INDUSTRIAL,
+        Palette.SPECTRUM,
+    ),
+    Preset.MIDNIGHT_MASS: Look(
+        Venue.CATHEDRAL,
+        Crowd.HANDS_UP,
+        Stage.LED_WALL,
+        Lighting.EUPHORIC,
+        Palette.ULTRAVIOLET,
+    ),
+    Preset.STARGAZER: Look(
+        Venue.OUTDOOR_FESTIVAL,
+        Crowd.PACKED,
+        Stage.GIANT_EYE,
+        Lighting.HYPNOTIC,
         Palette.MIDNIGHT,
     ),
 }

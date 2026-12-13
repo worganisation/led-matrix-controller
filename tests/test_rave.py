@@ -118,6 +118,25 @@ def test_recall_edit_and_replay(
     )
 
 
+@pytest.mark.parametrize("preset", list(PRESETS))
+def test_preset_recall_with_auto_lighting(
+    visualiser: AudioVisualiser,
+    preset: Preset,
+) -> None:
+    """Keep each show's identity when Auto takes over its lighting.
+
+    Args:
+        visualiser: Mixer receiving the discovered MQTT commands.
+        preset: Named show to recall and adjust.
+    """
+    visualiser.settings["rave_preset"].on_message(preset.value)
+    assert visualiser._rave.look == PRESETS[preset]
+
+    visualiser.settings["rave_lighting"].on_message("auto")
+    assert visualiser._rave.look == PRESETS[preset]._replace(lighting=Lighting.AUTO)
+    assert visualiser.rave_preset is preset
+
+
 def test_random_recall(visualiser: AudioVisualiser) -> None:
     """Random is repeatable and always switches to a different palette.
 

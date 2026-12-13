@@ -96,6 +96,14 @@ Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mt
 | Headliner | Outdoor Festival | On Shoulders | LED Wall | Auto | Spectrum |
 | Golden Hour | Outdoor Festival | Hands Up | Pyramid | Euphoric | Sunset |
 | After Dark | Outdoor Festival | On Shoulders | Pyramid | Laser Tunnel | Midnight |
+| Blood Moon | The Void | Hands Up | Eclipse | Blackout | Inferno |
+| Ice Palace | Cathedral | Sparse | Monolith | Hypnotic | Ice Blue |
+| Acid House | Press Halls | On Shoulders | LED Wall | Laser Tunnel | Acid Green |
+| Desert Bloom | Outdoor Festival | Sparse | DJ Booth | Hypnotic | Sunset |
+| White Noise | Warehouse | Sparse | Giant Eye | Blackout | Monochrome |
+| Prism | Warehouse | Packed | Pyramid | Industrial | Spectrum |
+| Midnight Mass | Cathedral | Hands Up | LED Wall | Euphoric | Ultraviolet |
+| Stargazer | Outdoor Festival | Packed | Giant Eye | Hypnotic | Midnight |
 
 The Pyramid stage works in any venue. In Outdoor Festival, the Sunset and Midnight palettes add a skyline, distant tents and flags that move with the music. Golden Hour puts the sun behind the hills. After Dark sweeps cyan and violet beams overhead. A strong kick after a quieter passage or at the start of a 16-beat phrase can launch fireworks, with at least eight seconds between displays.
 
