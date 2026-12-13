@@ -68,7 +68,7 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | Spectrum (default) | `"spectrum"` | Maps frequency magnitudes to the configured colour gradient and focal points. |
 | Bass Jelly | `"bass_jelly"` | Jellyfish contract on kicks, glow with sustained bass and drift in silence. |
 | Dancing Penguins | `"dancing_penguins"` | Three penguins alternate feet and flap under an aurora. |
-| Dancing Aliens | `"dancing_aliens"` | Two disco partners mirror each other and raise both arms every fourth beat. |
+| Dancing Aliens | `"dancing_aliens"` | Two disco partners mirror each other. Grooviness takes them from a gentle two-step to disco points, side kicks and star jumps. |
 | Dancing Skeleton | `"dancing_skeleton"` | A skeleton kicks, points and chatters its teeth under a harvest moon. |
 | Alien Abduction | `"alien_abduction"` | A saucer lifts a cow with each kick. |
 | Disco Toast | `"disco_toast"` | Toast pops out on the beat and sings along to the midrange. |
@@ -80,6 +80,12 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | Rave | `"rave"` | Backlights pick out a crowd on each kick. Bass fills the haze, mids move the beams and treble catches the fixtures. |
 
 The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.
+
+#### Dancing Aliens
+
+Select **Dancing Aliens** on the Audio tab and adjust **Grooviness** (`number.mtrxpi_audio_visualiser_alien_grooviness`). At 0% the pair bob and mark time. At 50% (the default) they lift alternate knees and throw both arms up every fourth beat. Turn it higher to bring out softer kicks and blend in a four-beat routine. At 100% they point in, point out, kick towards each other and jump together. The extra moves fade between beats.
+
+For MQTT, send a retained integer from 0 to 100 to `/mtrxpi/audio-visualiser/parameter/alien-grooviness`. The controller reports the value on the same topic with `/state` appended. This setting only affects Dancing Aliens.
 
 #### Rave
 

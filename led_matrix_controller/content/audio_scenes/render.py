@@ -8,7 +8,12 @@ import numpy as np
 from content.bass_jelly import bass_jelly
 from utils.helpers import AudioStyle
 
-from .dancers import dancing_aliens, dancing_penguins, dancing_skeleton
+from .dancers import (
+    DEFAULT_GROOVINESS,
+    dancing_aliens,
+    dancing_penguins,
+    dancing_skeleton,
+)
 from .encounters import alien_abduction, disco_toast
 from .kaiju import kaiju_clash
 from .london import london_drive
@@ -23,7 +28,6 @@ if TYPE_CHECKING:
 
 _SCENES = {
     AudioStyle.DANCING_PENGUINS: dancing_penguins,
-    AudioStyle.DANCING_ALIENS: dancing_aliens,
     AudioStyle.DANCING_SKELETON: dancing_skeleton,
     AudioStyle.ALIEN_ABDUCTION: alien_abduction,
     AudioStyle.DISCO_TOAST: disco_toast,
@@ -35,13 +39,20 @@ _SCENES = {
 }
 
 
-def render_scene(style: AudioStyle, motion: AudioMotion, rave: Rave) -> GridView:
+def render_scene(
+    style: AudioStyle,
+    motion: AudioMotion,
+    rave: Rave,
+    *,
+    alien_grooviness: int = DEFAULT_GROOVINESS,
+) -> GridView:
     """Draw one scene using the shared audio clock.
 
     Args:
         style: Selected animated style.
         motion: Current audio envelopes and beat cues.
         rave: Venue controls and active automatic lighting.
+        alien_grooviness: Dance intensity for the two disco partners, in percent.
 
     Returns:
         A native 64 by 64 RGBA frame.
@@ -52,5 +63,10 @@ def render_scene(style: AudioStyle, motion: AudioMotion, rave: Rave) -> GridView
     if style is AudioStyle.RAVE:
         return render_rave(motion, rave)
 
-    image = _SCENES[style](motion)
+    image = (
+        dancing_aliens(motion, alien_grooviness)
+        if style is AudioStyle.DANCING_ALIENS
+        else _SCENES[style](motion)
+    )
+
     return np.asarray(image.convert("RGBA"), dtype=np.int_)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from math import sin
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, NamedTuple
 
 from PIL import ImageDraw
 
@@ -18,6 +18,8 @@ _SNOW = "#ecfdff"
 _GOLD = "#ffb030"
 _LEAD: Final = 32
 _BLINK: Final = 0.99
+DEFAULT_GROOVINESS: Final = 50
+_SIDE_KICK_BEAT: Final = 3
 
 
 def _penguin(
@@ -123,6 +125,104 @@ def dancing_penguins(motion: AudioMotion) -> Image.Image:
     return image
 
 
+class _AlienStep(NamedTuple):
+    """Movement shared by the arms, legs and torso on one beat."""
+
+    beat: int
+    bounce: float
+    swing: float
+    accent: float
+    jump: float
+    lean: float
+
+
+def _alien_step(motion: AudioMotion, grooviness: int, direction: int) -> _AlienStep:
+    """Scale the basic steps and blend in stronger moves above the midpoint.
+
+    Args:
+        motion: Beat count and bass envelopes.
+        grooviness: Dance intensity in percent.
+        direction: Orientation of the mirrored choreography.
+
+    Returns:
+        Joint movement for this dancer on the current frame.
+    """
+    beat = motion.beat % 4
+    level = grooviness / DEFAULT_GROOVINESS
+    scale = min(1.0, 0.2 + 0.8 * level)
+    bounce = motion.bounce * scale
+    accent = max(0.0, level - 1) * min(1.0, 1.3 * motion.bounce + 0.2 * motion.kick)
+    jump = accent if beat == 0 else 0.0
+    swing = motion.swing * direction * scale * (1 - jump)
+    lean = direction * (accent - jump) * (1 if beat % 2 else -1)
+
+    return _AlienStep(beat, bounce, swing, accent, jump, lean)
+
+
+def _arm_pose(step: _AlienStep, flow: float, side: int) -> tuple[int, int, int]:
+    """Blend a wave into a disco point, a balancing reach or a jump.
+
+    Args:
+        step: Current dance movement.
+        flow: Midrange-driven movement clock.
+        side: Arm on the left or right of the dancer.
+
+    Returns:
+        Elbow height and horizontal and vertical wrist offsets.
+    """
+    wave = -2 + 8 * step.swing * side + 2 * sin(flow * 5 + side)
+    if step.beat == 0:
+        wave = -2 - 10 * step.bounce
+        elbow, reach, target = -6, 13, -14
+    elif step.beat == _SIDE_KICK_BEAT:
+        elbow, reach, target = 0, 13, 0
+    elif side * step.swing > 0:
+        elbow, reach, target = -7, 13, -17
+    else:
+        elbow, reach, target = 4, 5, 6
+
+    extension = 1 - (1 - step.accent) ** 2
+    return (
+        round(1 + extension * (elbow - 1)),
+        round(12 + extension * (reach - 12)),
+        round(wave + extension * (target - wave)),
+    )
+
+
+def _alien_legs(
+    draw: ImageDraw.ImageDraw,
+    step: _AlienStep,
+    centre: int,
+    hip: int,
+    waist: int,
+    colour: str,
+    shadow: str,
+) -> None:
+    """Plant the supporting foot and extend the knees for kicks and jumps.
+
+    Args:
+        draw: Dance floor canvas.
+        step: Current dance movement.
+        centre: Dancer's resting column.
+        hip: Current hip column.
+        waist: Row where the legs meet the torso.
+        colour: Skin highlight.
+        shadow: Skin shadow.
+    """
+    for side in (-1, 1):
+        knee_lift = max(0.0, side * step.lean)
+        kick = knee_lift if step.beat == _SIDE_KICK_BEAT else 0.0
+        foot = centre + side * (7 + round(5 * kick + 4 * step.jump))
+        heel = 54 - round(
+            8 * max(0, side * step.swing) + 2 * knee_lift + 6 * kick + 9 * step.jump,
+        )
+        knee = (hip + side * 6, heel - 6 + round(5 * kick))
+        leg = (hip, waist, *knee, foot, heel)
+        draw.line(leg, shadow, 4)
+        draw.line(leg, colour, 2)
+        draw.ellipse((foot - 3, heel - 1, foot + 3, heel + 1), colour)
+
+
 def _alien(
     draw: ImageDraw.ImageDraw,
     motion: AudioMotion,
@@ -130,6 +230,7 @@ def _alien(
     colour: str,
     shadow: str,
     direction: int,
+    grooviness: int,
 ) -> None:
     """Dance with hinged elbows, alternating knees and bobbing antennae.
 
@@ -140,32 +241,26 @@ def _alien(
         colour: Skin highlight.
         shadow: Skin shadow.
         direction: Orientation of the mirrored choreography.
+        grooviness: Percentage controlling step size and extra moves.
     """
-    swing = motion.swing * direction
-    hip = centre + round(3 * swing)
-    chest = centre - round(2 * swing)
-    y = 37 - round(motion.bounce * 4 + sin(motion.flow * 3) * 1.2)
+    step = _alien_step(motion, grooviness, direction)
+    hip = centre + round(3 * step.swing - step.lean)
+    chest = centre - round(2 * step.swing + 2 * step.lean)
+    lift = 4 * step.bounce + 2 * step.accent + 3 * step.jump
+    y = 37 - round(lift + sin(motion.flow * 3) * 1.2)
     head = y - 9
     draw.ellipse((centre - 11, 53, centre + 11, 57), "#180f3a")
+    _alien_legs(draw, step, centre, hip, y + 5, colour, shadow)
 
     for side in (-1, 1):
-        knee = hip + side * 6
-        foot = centre + side * 7
-        heel = 54 - round(8 * max(0, side * swing))
-        draw.line((hip, y + 5, knee, heel - 6, foot, heel), shadow, 4)
-        draw.line((hip, y + 5, knee, heel - 6, foot, heel), colour, 2)
-        draw.ellipse((foot - 3, heel - 1, foot + 3, heel + 1), colour)
-
-        elbow = chest + side * 9
-        wrist = centre + side * 12
-        wave = round(8 * swing * side + 2 * sin(motion.flow * 5 + side))
-        if motion.beat % 4 == 0:
-            wave = round(-10 * motion.bounce)
-
-        draw.line((chest, y, elbow, y + 1, wrist, y - 2 + wave), shadow, 4)
-        draw.line((chest, y, elbow, y + 1, wrist, y - 2 + wave), colour, 2)
-        draw.circle((wrist, y - 2 + wave), 2, colour)
-        draw.line((wrist + side, y - 2 + wave, wrist + side * 2, y - 5 + wave), colour)
+        bend, reach, height = _arm_pose(step, motion.flow, side)
+        wrist = centre + side * reach
+        hand = y + height
+        arm = (chest, y, chest + side * 9, y + bend, wrist, hand)
+        draw.line(arm, shadow, 4)
+        draw.line(arm, colour, 2)
+        draw.circle((wrist, hand), 2, colour)
+        draw.line((wrist + side, hand, wrist + side * 2, hand - 3), colour)
 
         tip = chest + side * 7 + round(sin(5 * motion.flow + side) * 2)
         draw.line((chest, head, tip, head - 10), colour)
@@ -199,11 +294,12 @@ def _alien(
     draw.arc((chest - 2, head + 2, chest + 2, head + 5), 0, 180, _INK)
 
 
-def dancing_aliens(motion: AudioMotion) -> Image.Image:
+def dancing_aliens(motion: AudioMotion, grooviness: int) -> Image.Image:
     """Light a disco for two extra-terrestrial dance partners.
 
     Args:
         motion: Current sound and timing cues.
+        grooviness: Dance intensity from zero to 100 percent.
 
     Returns:
         A mirror-ball dance floor with two aliens.
@@ -236,8 +332,8 @@ def dancing_aliens(motion: AudioMotion) -> Image.Image:
     for y in (47, 50, 55, 62):
         draw.line((0, y, 63, y), "#29cbee")
 
-    _alien(draw, motion, 16, "#93fa45", "#25b77b", 1)
-    _alien(draw, motion, 48, "#ff83de", "#b43ebf", -1)
+    _alien(draw, motion, 16, "#93fa45", "#25b77b", 1, grooviness)
+    _alien(draw, motion, 48, "#ff83de", "#b43ebf", -1, grooviness)
     return image
 
 
