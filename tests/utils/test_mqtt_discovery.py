@@ -45,7 +45,11 @@ def mqtt_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[MqttClient]:
 
 
 def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -> None:
-    """Successful reconnects and HA births republish configurations and actual state."""
+    """Verify that reconnects and HA births republish configs and current state.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
     paho = cast("Mock", mqtt_client._client)
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     register_discovery(mqtt_client, contents)
@@ -56,14 +60,21 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
     mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
     first_configs = paho.publish.call_args_list.copy()
-    assert len(first_configs) == 82
-    assert all(
-        (call.args[0].endswith("/config") or call.args[0].endswith("/state"))
-        and call.kwargs["retain"]
-        and call.kwargs["qos"] == 1
+    configs = {
+        call.args[0]: loads(call.args[1])
         for call in first_configs
+        if call.args[0].endswith("/config")
+    }
+    expected_states = {
+        payload["state_topic"]
+        for topic, payload in configs.items()
+        if topic.split("/")[1] in {"number", "select", "switch", "text", "sensor"}
+    }
+    assert {call.args[0] for call in first_configs} == configs.keys() | expected_states
+    assert len(first_configs) == len(configs) + len(expected_states)
+    assert all(
+        call.kwargs["retain"] and call.kwargs["qos"] == 1 for call in first_configs
     )
-    assert len({call.args[0] for call in first_configs}) == len(first_configs)
 
     callback = paho.message_callback_add.call_args.args[1]
     paho.reset_mock()
@@ -83,7 +94,11 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
 
 
 def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
-    """Settings keep their IDs, bounds, enum choices and JSON command encoding."""
+    """Check control IDs, bounds, enum choices and JSON command encoding.
+
+    Args:
+        mqtt_client: Disconnected client with recorded Paho calls.
+    """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     register_discovery(mqtt_client, contents)
     mqtt_client._on_connect(
@@ -121,6 +136,13 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     )
     size = configs["mtrxpi_current_print_size"]
     assert (size["min"], size["max"], size["unit_of_measurement"]) == (10, 100, "%")
+    rate = configs["mtrxpi_current_print_frame_rate"]
+    assert (rate["min"], rate["max"], rate["step"], rate["unit_of_measurement"]) == (
+        1,
+        60,
+        1,
+        "fps",
+    )
     rain = configs["mtrxpi_raining_grid_rain_chance"]
     assert (rain["min"], rain["max"], rain["step"], rain["mode"]) == (
         0,
@@ -144,7 +166,11 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
 def test_retained_commands_restore_scaled_state_without_feedback(
     mqtt_client: MqttClient,
 ) -> None:
-    """A saved percentage wins over defaults and is never divided a second time."""
+    """Apply a saved percentage exactly once and report the effective value.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     rain = next(item for item in contents if item.id == "raining-grid")
     setting = rain.settings["rain_chance"]
@@ -159,7 +185,12 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         for call in paho.publish.call_args_list
         if call.args[0].endswith("/state")
     }
-    assert len(initial_states) == 40
+    assert initial_states.keys() == {
+        control.state_topic
+        for content in contents
+        for control in content.settings.values()
+        if control.state_topic
+    }
     assert initial_states[setting.state_topic] == 25
     assert initial_states[rain.settings["plant_growth_chance"].state_topic] == 1
     assert initial_states[
@@ -196,6 +227,33 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         if call.args[0].endswith("/state")
     }
     assert current_states[setting.state_topic] == pytest.approx(2.8)
+
+
+def test_print_frame_rate_command(mqtt_client: MqttClient) -> None:
+    """Restore a retained FPS command and keep its value on invalid updates.
+
+    Args:
+        mqtt_client: Disconnected client with real MQTT callback dispatch.
+    """
+    preview = next(item for item in get_library() if item.id == "current-print")
+    assert isinstance(preview, DynamicContent)
+    setting = preview.settings["frame_rate"]
+    setting.matrix = Mock()
+    register_discovery(mqtt_client, [preview])
+    mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+    paho = cast("Mock", mqtt_client._client)
+    callback = paho.message_callback_add.call_args.args[1]
+    message = MQTTMessage(topic=setting.mqtt_topic.encode())
+    message.retain = True
+    message.payload = b"24"
+    callback(paho, None, message)
+    assert setting.value == 24
+    assert paho.publish.call_args.args == (setting.state_topic, "24")
+
+    for invalid in (b"0", b"61", b"false", b"4.5"):
+        message.payload = invalid
+        callback(paho, None, message)
+        assert setting.value == 24
 
 
 def test_programmatic_updates_publish_current_state(mqtt_client: MqttClient) -> None:
