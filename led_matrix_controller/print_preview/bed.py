@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from functools import cache
 from itertools import starmap
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -21,6 +22,8 @@ GREEN = (46, 238, 166)
 BACKGROUND = (2, 3, 5)
 POST = 1.14
 PARKED = (0.94, 0.0, 5.0)
+
+Rail = tuple[tuple[int, int], tuple[int, int]]
 
 
 def plate(view: Projection) -> Image.Image:
@@ -83,20 +86,19 @@ def base(view: Projection, fraction: float, *, finished: bool) -> Image.Image:
     return image
 
 
-def gantry(draw: ImageDraw.ImageDraw, view: Projection, lift: float) -> None:
+def gantry(draw: ImageDraw.ImageDraw, view: Projection, ends: Rail) -> None:
     """Mount the X rail on fixed uprights at the current layer height.
 
     Args:
         draw: Scene drawing surface.
         view: Projection shared with the bed.
-        lift: Projected nozzle height above the plate.
+        ends: Projected left and right ends of the carriage rail.
     """
     top = view.base - POST * view.xy - 3
     beam = [view.point(side, 0, top) for side in (-POST, POST)]
     draw.line(beam, "#26394c", width=2)
     draw.line([(x, y - 1) for x, y in beam], "#42566c")
 
-    ends = []
     for side in (-POST, POST):
         x, y = view.point(side, 0, top)
         foot = view.point(side, 0, -3)[1]
@@ -104,7 +106,6 @@ def gantry(draw: ImageDraw.ImageDraw, view: Projection, lift: float) -> None:
         draw.line((x, y, x, foot), "#516782")
         draw.line((x + 1, y, x + 1, foot), "#21364a")
         draw.line((x, y, x + 1, y), "#8ba4b9")
-        ends.append(view.point(side, 0, lift + 6))
 
     draw.line([(x, y + 1) for x, y in ends], "#27384d")
     draw.line(ends, "#8297ad")
@@ -138,11 +139,36 @@ def nozzle(draw: ImageDraw.ImageDraw, tip: tuple[int, int]) -> None:
     draw.point((x, y), "#fff6c8")
 
 
+class PanelPose(NamedTuple):
+    """Bed offset, nozzle pixel and rail endpoints in one panel view."""
+
+    slide: tuple[int, int]
+    tip: tuple[int, int]
+    rail: Rail
+
+
+def project(view: Projection, pose: tuple[float, float, float]) -> PanelPose:
+    """Round the carriage and plate once to the physical LED grid.
+
+    Args:
+        view: Shared printer projection.
+        pose: Carriage X, commanded Y and projected Z lift.
+
+    Returns:
+        The positions needed to draw this motion sample.
+    """
+    x, y, lift = pose
+    slide = (-round(y * view.yx), -round(y * view.yy))
+    rail = (view.point(-POST, 0, lift + 6), view.point(POST, 0, lift + 6))
+
+    return PanelPose(slide, view.point(x, 0, lift), rail)
+
+
 def scene(
     view: Projection,
     bed: Image.Image,
     model: Image.Image,
-    pose: tuple[float, float, float],
+    pose: PanelPose,
     fraction: float,
     *,
     finished: bool = False,
@@ -154,7 +180,7 @@ def scene(
         view: Projection from the print worker.
         bed: Centred plate.
         model: Deposited material in its centred pose.
-        pose: Carriage X, commanded Y and projected Z lift.
+        pose: Projected printer positions.
         fraction: Fraction of the file read.
         finished: Whether this print succeeded.
         fade: Fraction of the printer frame to hide during parking.
@@ -162,18 +188,16 @@ def scene(
     Returns:
         RGB scene with a stationary progress indicator.
     """
-    x, y, lift = pose
-    slide = (-round(y * view.yx), -round(y * view.yy))
     image = base(view, fraction, finished=finished)
-    image.paste(bed, slide, bed)
-    image.paste(model, slide, model)
+    image.paste(bed, pose.slide, bed)
+    image.paste(model, pose.slide, model)
     if fade == 1:
         return image
 
     clear = image.copy() if fade else None
     draw = ImageDraw.Draw(image)
-    gantry(draw, view, lift)
-    nozzle(draw, view.point(x, 0, lift))
+    gantry(draw, view, pose.rail)
+    nozzle(draw, pose.tip)
 
     return Image.blend(image, clear, fade) if clear else image
 
@@ -320,16 +344,17 @@ def finished_frames(
                 view,
                 bed,
                 model,
-                parked,
+                project(view, parked),
                 1,
                 finished=True,
                 fade=max(0, (index - 6) / 4),
             ),
         )
 
+    parked_pose = project(view, PARKED)
     for shade in orbit:
         model = Image.fromarray(lookup[shade])
-        frames.append(scene(view, bed, model, PARKED, 1, finished=True, fade=1))
+        frames.append(scene(view, bed, model, parked_pose, 1, finished=True, fade=1))
 
     return frames
 
@@ -372,11 +397,29 @@ def prepare_frames(
     path = toolpath(motion, previous_position, position, frame_rate=frame_rate)
     if finished:
         frames = finished_frames(directory, view, bed, lookup, path[-1][1])
-    else:
-        frames = []
-        for offset, pose in path:
-            index = int(np.searchsorted(build["offset"], offset, side="right")) - 1
-            model = Image.fromarray(lookup[build["shade"][index]])
-            frames.append(scene(view, bed, model, pose, position / file_size))
+        return tuple(fit(image, size) for image in frames)
 
-    return tuple(fit(image, size) for image in frames)
+    offsets, poses = zip(*path, strict=True)
+    stages = np.searchsorted(build["offset"], offsets, side="right") - 1
+    models = {
+        index: Image.fromarray(lookup[build["shade"][index]])
+        for index in np.unique(stages)
+    }
+
+    @cache
+    def draw(index: int, pose: PanelPose) -> NDArray[np.uint8]:
+        """Render each distinct view once for this progress interval.
+
+        Args:
+            index: Last deposited model stage at this sample.
+            pose: Projected carriage and bed positions.
+
+        Returns:
+            Panel pixels shared by all samples with the same visible state.
+        """
+        return fit(scene(view, bed, models[index], pose, position / file_size), size)
+
+    return tuple(
+        draw(int(index), project(view, pose))
+        for index, pose in zip(stages, poses, strict=True)
+    )
