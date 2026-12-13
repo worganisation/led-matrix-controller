@@ -123,7 +123,8 @@ def test_rejected_artwork_releases_display_and_accepts_fresh_url(
 
 
 @pytest.mark.parametrize(
-    "cleared", [{"album_artwork_url": None}, {}, {"album_artwork_url": ""}],
+    "cleared",
+    [{"album_artwork_url": None}, {}, {"album_artwork_url": ""}],
 )
 def test_partial_metadata_and_playback_clear(
     artwork: NowPlaying,
