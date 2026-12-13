@@ -11,6 +11,7 @@ from utils.helpers import AudioStyle
 from .dancers import dancing_aliens, dancing_penguins, dancing_skeleton
 from .encounters import alien_abduction, disco_toast
 from .kaiju import kaiju_clash
+from .london import london_drive
 from .rave import render_rave
 from .visions import neon_drive, prism_bloom, the_watcher
 
@@ -28,6 +29,7 @@ _SCENES = {
     AudioStyle.DISCO_TOAST: disco_toast,
     AudioStyle.THE_WATCHER: the_watcher,
     AudioStyle.NEON_DRIVE: neon_drive,
+    AudioStyle.LONDON_DRIVE: london_drive,
     AudioStyle.PRISM_BLOOM: prism_bloom,
     AudioStyle.KAIJU_CLASH: kaiju_clash,
 }
