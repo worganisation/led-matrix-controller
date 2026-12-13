@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import partial
 from json import dumps
+from threading import Lock
 from time import monotonic, time
 from typing import TYPE_CHECKING, Annotated, ClassVar, Final
 
 import numpy as np
-from content.setting import ParameterSetting, TransitionableParameterSetting
+from content.setting import ParameterSetting, S, TransitionableParameterSetting
 from numpy.typing import NDArray  # ruff:ignore[typing-only-third-party-import]
 from pydantic import BaseModel, Field, ValidationError
 from scipy.fft import rfftfreq
@@ -40,6 +42,8 @@ from .dynamic_content import DynamicContent
 if TYPE_CHECKING:
     from collections.abc import Generator
 
+    from utils.mqtt import MqttClient
+
 
 LOGGER = get_streaming_logger(__name__)
 _RAVE_PARTS: Final = tuple(f"rave_{part}" for part in Look._fields)
@@ -57,6 +61,46 @@ class TrackStatus(BaseModel):
     expires: Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
 
+@dataclass(kw_only=True)
+class _RaveControl(ParameterSetting[S]):
+    """Serialise MQTT edits with automatic show changes."""
+
+    instance: AudioVisualiser = field(init=False, repr=False)
+    invoke_settings_callback: bool = True
+
+    def subscribe(self, client: MqttClient) -> None:
+        """Keep retained part snapshots from coming back as edits.
+
+        Args:
+            client: Controller connection used for commands and show snapshots.
+        """
+        if self.slug not in _RAVE_PARTS:
+            super().subscribe(client)
+            return
+
+        client.add_topic_callback(
+            self.mqtt_topic,
+            partial(self.on_message, live_edit=True),
+            no_local=True,
+            retained_callback=self.on_message,
+        )
+
+    def on_message(self, raw_payload: S, *, live_edit: bool = False) -> None:
+        """Apply a complete edit and preserve its order on the broker.
+
+        Args:
+            raw_payload: Decoded control command.
+            live_edit: Whether this is a fresh part edit from another client.
+        """
+        with self.instance.rave_lock:
+            previous = self.value
+            super().on_message(raw_payload)
+
+            if live_edit and self.value != previous:
+                # A concurrent shuffle may have retained its snapshot after this edit arrived.
+                self.mqtt_client.publish(self.mqtt_topic, dumps(self.value), retain=True)
+
+
 @dataclass(kw_only=True, slots=True)
 class AudioVisualiser(DynamicContent):
     """Visualise the audio from an incoming mic/aux feed."""
@@ -68,6 +112,7 @@ class AudioVisualiser(DynamicContent):
     _motion: AudioMotion = field(default_factory=AudioMotion, init=False, repr=False)
     _scene_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
     _rave: Rave = field(init=False, repr=False)
+    rave_lock: Lock = field(default_factory=Lock, init=False, repr=False, compare=False)
     _track: TrackStatus | None = field(default=None, init=False, repr=False)
 
     alien_grooviness: Annotated[
@@ -83,57 +128,51 @@ class AudioVisualiser(DynamicContent):
 
     rave_preset: Annotated[
         Preset,
-        ParameterSetting(
-            icon="mdi:music-box-multiple",
-            invoke_settings_callback=True,
-            retain_command=False,
-        ),
+        _RaveControl(icon="mdi:music-box-multiple", retain_command=False),
     ] = field(init=False, default=Preset.PRINTWORKS)
     rave_venue: Annotated[
         Venue,
-        ParameterSetting(icon="mdi:warehouse", invoke_settings_callback=True),
+        _RaveControl(icon="mdi:warehouse"),
     ] = PRINTWORKS.venue
     rave_crowd: Annotated[
         Crowd,
-        ParameterSetting(icon="mdi:account-group", invoke_settings_callback=True),
+        _RaveControl(icon="mdi:account-group"),
     ] = PRINTWORKS.crowd
     rave_stage: Annotated[
         Stage,
-        ParameterSetting(icon="mdi:theater", invoke_settings_callback=True),
+        _RaveControl(icon="mdi:theater"),
     ] = PRINTWORKS.stage
     rave_lighting: Annotated[
         Lighting,
-        ParameterSetting(icon="mdi:spotlight-beam", invoke_settings_callback=True),
+        _RaveControl(icon="mdi:spotlight-beam"),
     ] = PRINTWORKS.lighting
     rave_palette: Annotated[
         Palette,
-        ParameterSetting(icon="mdi:palette", invoke_settings_callback=True),
+        _RaveControl(icon="mdi:palette"),
     ] = PRINTWORKS.palette
     rave_minimum_brightness: Annotated[
         int,
-        ParameterSetting(
+        _RaveControl(
             minimum=0,
             maximum=100,
             unit_of_measurement="%",
             display_mode="slider",
             icon="mdi:brightness-4",
-            invoke_settings_callback=True,
         ),
     ] = 20
     rave_beat_intensity: Annotated[
         int,
-        ParameterSetting(
+        _RaveControl(
             minimum=0,
             maximum=100,
             unit_of_measurement="%",
             display_mode="slider",
             icon="mdi:pulse",
-            invoke_settings_callback=True,
         ),
     ] = 100
     rave_shuffle: Annotated[
         ShuffleMode,
-        ParameterSetting(icon="mdi:shuffle", strict=False, invoke_settings_callback=True),
+        _RaveControl(icon="mdi:shuffle", strict=False),
     ] = ShuffleMode.OFF
 
     low_freq_x: Annotated[
@@ -340,6 +379,7 @@ class AudioVisualiser(DynamicContent):
         """
         if slug == "rave_preset":
             if self.rave_preset == Preset.CUSTOM:
+                self.rave_preset = self._rave.look.preset
                 return
 
             self._apply_look(
@@ -383,18 +423,44 @@ class AudioVisualiser(DynamicContent):
         """
         previous_beat = self._motion.beat
         self._motion.advance(audio, bin_hz, dt)
-        if style is AudioStyle.RAVE and (
-            look := self._rave.advance(
+        if style is not AudioStyle.RAVE:
+            return
+
+        with self.rave_lock:
+            look = self._rave.advance(
                 self._motion,
                 dt,
                 kick=previous_beat != self._motion.beat,
                 shuffle=self.rave_shuffle,
                 track=self._current_track(),
             )
-        ):
+            if look is None:
+                return
+
             self._apply_look(look)
             self.settings["rave_preset"].publish_state()
             self.settings["rave_preset"].matrix.publish_attributes()
+
+    def _render_scene(self, style: AudioStyle) -> NDArray[np.int_]:
+        """Snapshot the controls so edits can proceed while the frame is drawn.
+
+        Args:
+            style: Active audio scene.
+
+        Returns:
+            Opaque RGBA pixels for the matrix.
+        """
+        rave = self._rave
+        if style is AudioStyle.RAVE:
+            with self.rave_lock:
+                rave = replace(self._rave)
+
+        return render_scene(
+            style,
+            self._motion,
+            rave,
+            alien_grooviness=self.alien_grooviness,
+        )
 
     def refresh_content(self) -> Generator[None, None, None]:
         """Consume the latest matching transform without waiting for capture.
@@ -440,12 +506,7 @@ class AudioVisualiser(DynamicContent):
                         now - previous,
                     )
                     if now - last_draw >= 1 / 40:
-                        self._scene_frame = render_scene(
-                            style,
-                            self._motion,
-                            self._rave,
-                            alien_grooviness=self.alien_grooviness,
-                        )
+                        self._scene_frame = self._render_scene(style)
                         last_draw = now
                 else:
                     self._scene_frame = None

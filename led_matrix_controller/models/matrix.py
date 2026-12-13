@@ -906,10 +906,7 @@ class Matrix:
                     if isinstance(c, Combination) and setting.slug == "content":
                         continue
 
-                    self.mqtt_client.add_topic_callback(
-                        setting.mqtt_topic,
-                        setting.on_message,
-                    )
+                    setting.subscribe(self.mqtt_client)
 
     def set_image_swap_canvas(self) -> None:
         """Upload the composed frame and apply any visible clock override."""
