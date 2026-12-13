@@ -127,19 +127,43 @@ def test_autonomous_food_growth_and_sensors(game: Snake, mqtt_client: MqttClient
     client.publish.assert_any_call(f"{TOPIC}/parameter/food-count", 0, retain=True)
 
 
-def test_turn_chance_respects_cooldown(game: Snake) -> None:
-    """Wait for the configured straight run before a discretionary turn.
+def test_boolean_intervals_keep_last_valid_rates(game: Snake) -> None:
+    """Keep moving and spawning fruit on schedule after malformed MQTT messages.
 
     Args:
         game: Isolated Snake automaton.
     """
-    game.settings["turn_chance"].value = 100
-    game.settings["turn_cooldown"].value = 1
     frames = displayed_frames(game)
     next(frames)
+
+    for slug, ticks in (("snake_speed", 2), ("food_generation_freq", 3)):
+        setting = game.settings[slug]
+        setting.matrix = Mock(spec=Matrix)
+        setting.on_message(ticks)
+        setting.on_message(raw_payload=False)
+
     next(frames)
+    assert (game.head_location, game.food_count) == (START, 1)
+    next(frames)
+    assert (game.head_location, game.food_count) == ((6, 8), 1)
+    next(frames)
+    assert (game.head_location, game.food_count) == ((6, 8), 2)
+
+
+def test_turn_chance_respects_cooldown(game: Snake) -> None:
+    """Wait the default number of visible ticks before a discretionary turn.
+
+    Args:
+        game: Isolated Snake automaton.
+    """
+    game.snake_speed = 10
+    game.settings["turn_chance"].value = 100
+    frames = displayed_frames(game)
+    next(frames)
+    list(islice(frames, 10))
     assert game.head_location == (6, 8)
-    next(frames)
+
+    list(islice(frames, 10))
     assert game.head_location in {(5, 8), (7, 8)}
 
 
@@ -307,15 +331,18 @@ def test_alerts_restore_game_and_both_countdowns(
     assert matrix.current_content is None
 
 
-def test_cancel_during_bell_starts_a_fresh_round(
+@pytest.mark.parametrize("timing", ["before_bell", "during_bell", "same_frame"])
+def test_cancel_with_bell_starts_a_fresh_round(
     game: Snake,
     mqtt_client: MqttClient,
+    timing: str,
 ) -> None:
-    """Withdraw the suspended request and reselect Snake during the same alert.
+    """Withdraw the request before or during an alert and reselect Snake.
 
     Args:
         game: Isolated Snake automaton.
         mqtt_client: Disconnected controller client.
+        timing: When cancellation and reselection arrive relative to the bell.
     """
     bell = GifViewer(path=Path("alert/bell.gif"))
     driver = Mock(width=64, height=64)
@@ -323,10 +350,12 @@ def test_cancel_during_bell_starts_a_fresh_round(
         matrix = Matrix(mqtt_client=mqtt_client, content_works_with={})
 
     matrix.register_content(game, bell)
+    game.attach(mqtt_client)
     positions = []
+    bell_started = False
 
     def display(canvas: object) -> object:
-        """Cancel once the bell has taken over the panel.
+        """Cancel and reselect the simulation around the bell request.
 
         Args:
             canvas: Frame presented by the driver.
@@ -334,15 +363,33 @@ def test_cancel_during_bell_starts_a_fresh_round(
         Returns:
             The next drawing canvas.
         """
+        nonlocal bell_started
+
         if matrix.current_content is game:
             positions.append(game.head_location)
             if len(positions) == 4:
+                if timing != "during_bell":
+                    matrix.request_content({"id": game.id, "priority": None})
+
                 matrix.request_content({"id": bell.id, "priority": 1})
+                if timing == "same_frame":
+                    matrix.request_content({"id": game.id, "priority": 3})
+
             elif len(positions) == 5:
                 matrix.request_content({"id": game.id, "priority": None})
-        elif matrix.current_content is bell and game.stop_reason is StopType.PRIORITY:
-            matrix.request_content({"id": game.id, "priority": None})
-            matrix.request_content({"id": game.id, "priority": 3})
+        elif matrix.current_content is bell and not bell_started:
+            bell_started = True
+            if timing == "during_bell":
+                matrix.request_content({"id": game.id, "priority": None})
+
+            assert (game.snake_length, game.food_count) == (0, 0)
+            cast("Mock", mqtt_client).publish.assert_any_call(
+                f"{TOPIC}/parameter/snake-length",
+                0,
+                retain=True,
+            )
+            if timing != "same_frame":
+                matrix.request_content({"id": game.id, "priority": 3})
 
         return canvas
 
@@ -351,5 +398,6 @@ def test_cancel_during_bell_starts_a_fresh_round(
         matrix.request_content({"id": game.id, "priority": 3})
         matrix._run_content_loop()
 
+    assert bell_started
     assert positions == [START, (6, 8), (6, 9), (6, 10), START]
     assert game.high_score == 1

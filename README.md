@@ -93,7 +93,7 @@ Snake is an autonomous cellular automaton. Once queued, it finds paths to apples
 
 On MtrxPi, send `{"id":"snake","priority":3}` to `/mtrxpi/matrix/queue-content` to start the simulation. Send `{"id":"snake","priority":null}` to remove it. Give door and bell notifications lower numeric priorities, for example 1 and 2. Notifications interrupt Snake immediately. The board, movement, food and restart clocks pause until the same frame returns.
 
-Home Assistant's Snake Speed and Food Generation Freq controls set the ticks between moves and extra apples. The defaults are 10 and 100 ticks at 100 ticks per second. Up to three apples can be on the board. Eating the last apple immediately places another if space remains. Turn Chance controls the percentage chance of a random turn once the snake has travelled straight for the number of moves set by Turn Cooldown. Food and obstacle avoidance can prompt a turn at any time.
+Home Assistant's Snake Speed and Food Generation Freq controls set the ticks between moves and extra apples. The defaults are 10 and 100 ticks at 100 ticks per second. Up to three apples can be on the board. Eating the last apple immediately places another if space remains. Turn Chance sets the probability of a random turn on each move once Turn Cooldown has elapsed. The cooldown starts at the beginning of the round and after each turn. It defaults to 16 ticks of visible play. Food and obstacle avoidance can prompt a turn at any time.
 
 For a desktop preview run `make snake` from the repository root with the [development dependencies](#development) and open [the emulator](http://localhost:8888). The simulation starts automatically and uses a disconnected MQTT client.
 

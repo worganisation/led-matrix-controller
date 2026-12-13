@@ -537,7 +537,12 @@ class Matrix:
         parameters: ContentParameters,
         set_content: Callable[[], None],
     ) -> None:
-        """Handle the content stopping."""
+        """Run cancellation cleanup and let queued content interrupt exit frames.
+
+        Args:
+            parameters: Request options to keep if the content resumes.
+            set_content: Display one frame of the exit animation.
+        """
         if self.current_content is None:
             return
 
@@ -556,10 +561,10 @@ class Matrix:
             )
 
             for _ in teardown_gen:
-                if self.current_content.stop_reason in {
-                    StopType.PRIORITY,
-                    StopType.COMBINED,
-                }:
+                reason = self.current_content.stop_reason
+                if reason in {StopType.PRIORITY, StopType.COMBINED} or (
+                    reason is StopType.CANCEL and not self._content_queue.empty()
+                ):
                     break
 
                 set_content()
@@ -672,7 +677,12 @@ class Matrix:
         if self.current_content is None or self.current_content.stop_reason in {
             StopType.PRIORITY,
             StopType.COMBINED,
+            StopType.CANCEL,
         }:
+            return
+
+        # A fresh request can arrive before the cancelled frame has finished cleanup.
+        if not self.current_content.active and self.current_content.stop_reason is None:
             return
 
         try:

@@ -58,6 +58,7 @@ class Snake(Automaton):
         FrequencySetting(
             minimum=1,
             maximum=1000,
+            validator=lambda ticks: not isinstance(ticks, bool),
             icon="mdi:speedometer",
             unit_of_measurement="ticks",
         ),
@@ -67,6 +68,7 @@ class Snake(Automaton):
         FrequencySetting(
             minimum=1,
             maximum=10000,
+            validator=lambda ticks: not isinstance(ticks, bool),
             icon="mdi:food-apple",
             unit_of_measurement="ticks",
         ),
@@ -97,7 +99,7 @@ class Snake(Automaton):
     high_score: int = field(default=0, init=False)
     status: Literal["playing", "lost", "won"] = field(default="playing", init=False)
 
-    _straight_moves: int = field(default=0, init=False)
+    _last_turn_tick: int = field(default=0, init=False)
     _restart_ticks: int = field(default=0, init=False)
     _tick_due: bool = field(default=False, init=False)
     _image: GridView = field(init=False, repr=False)
@@ -142,7 +144,7 @@ class Snake(Automaton):
         self.direction = DIRECTIONS[0]
         self.snake_length = INITIAL_LENGTH
         self.status = "playing"
-        self._straight_moves = self._restart_ticks = self.frame_index = 0
+        self._last_turn_tick = self._restart_ticks = self.frame_index = 0
 
         self.pixels.fill(State.EMPTY.state)
         self.durations.fill(0)
@@ -187,7 +189,7 @@ class Snake(Automaton):
             return None
 
         if (
-            self._straight_moves >= self.turn_cooldown
+            self.frame_index - self._last_turn_tick >= self.turn_cooldown
             and self.turn_chance
             and const.RNG.integers(100) < self.turn_chance
         ):
@@ -221,10 +223,10 @@ class Snake(Automaton):
 
         row, col = self.head_location
         direction = destination[0] - row, destination[1] - col
-        self._straight_moves = (
-            self._straight_moves + 1 if direction == self.direction else 0
-        )
-        self.direction = direction
+        if direction != self.direction:
+            self._last_turn_tick = self.frame_index
+            self.direction = direction
+
         self.head_location = destination
 
         if self.pixels[destination] == State.FOOD.state:
