@@ -187,7 +187,8 @@ class AudioVisualiser(DynamicContent):
         Yields:
             A tick after preparing the selected visualisation.
         """
-        frames = AudioFrameBuffer()
+        frames = None
+        next_open = 0.0
         previous = monotonic()
         last_draw = -1.0
         configuration = None
@@ -203,9 +204,17 @@ class AudioVisualiser(DynamicContent):
                     hold_seconds = min(1.0, max(0.05, 2 * chunk_size / sample_rate))
                     last_draw = -1.0
 
-                frames.read(audio, fft_size, sample_rate)
                 now = monotonic()
-                if now - frames.timestamp > hold_seconds:
+                if frames is None and now >= next_open:
+                    try:
+                        frames = AudioFrameBuffer(reader=True)
+                    except (FileNotFoundError, PermissionError, BlockingIOError):
+                        next_open = now + 0.25
+
+                if frames is not None:
+                    frames.read(audio, fft_size, sample_rate)
+
+                if frames is None or now - frames.timestamp > hold_seconds:
                     audio.fill(0)
 
                 if style is AudioStyle.BASS_JELLY:
@@ -225,7 +234,8 @@ class AudioVisualiser(DynamicContent):
                 previous = now
                 yield
         finally:
-            frames.close()
+            if frames is not None:
+                frames.close()
 
     def get_content(self) -> NDArray[np.int_]:
         """Return the last completed frame even during a concurrent style change.

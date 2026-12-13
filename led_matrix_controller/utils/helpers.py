@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import grp
 import hashlib
 import mmap
 import os
@@ -145,17 +146,46 @@ class AudioFrameBuffer:
     unlinking. The file lock protects both metadata and samples as one frame.
     """
 
-    def __init__(self) -> None:
-        """Open the shared FFT mapping and initialise the reader timestamp."""
+    def __init__(self, *, reader: bool = False) -> None:
+        """Open the shared FFT mapping.
+
+        Args:
+            reader: Map an existing producer buffer read-only.
+
+        Raises:
+            OSError: The buffer is unavailable or cannot be opened.
+        """
         self.timestamp = 0.0
         name = hashlib.sha256(AUDIO_VISUALISER_SHM_NAME.encode()).hexdigest()[:16]
         path = _AUDIO_FRAME_DIRECTORY / f"matrix-audio-{name}.frames"
+        if reader:
+            self._fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            try:
+                if os.fstat(self._fd).st_size != _AUDIO_BUFFER_SIZE:
+                    raise BlockingIOError("Audio producer is initialising")
+
+                self._mapping = mmap.mmap(
+                    self._fd,
+                    _AUDIO_BUFFER_SIZE,
+                    access=mmap.ACCESS_READ,
+                )
+            except (OSError, ValueError):
+                os.close(self._fd)
+                raise
+
+            return
+
         self._fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         fcntl.flock(self._fd, fcntl.LOCK_EX)
         try:
             if os.fstat(self._fd).st_size != _AUDIO_BUFFER_SIZE:
                 os.ftruncate(self._fd, _AUDIO_BUFFER_SIZE)
             self._mapping = mmap.mmap(self._fd, _AUDIO_BUFFER_SIZE)
+
+            if os.geteuid() == 0 and path.parent == _LINUX_SHARED_MEMORY:
+                # The panel driver drops privileges to daemon before rendering.
+                os.fchown(self._fd, -1, grp.getgrnam("daemon").gr_gid)
+                os.fchmod(self._fd, 0o640)
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)
 

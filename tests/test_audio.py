@@ -59,7 +59,7 @@ def test_maximum_chunk_and_reopen(frames: helpers.AudioFrameBuffer) -> None:
     """The maximum configured chunk fits and survives another reader closing."""
     magnitudes = np.linspace(0, 1, 10001)
     frames.write(magnitudes, 20000, 44100)
-    second = helpers.AudioFrameBuffer()
+    second = helpers.AudioFrameBuffer(reader=True)
     snapshot = np.zeros_like(magnitudes)
     assert second.read(snapshot, 20000, 44100)
     np.testing.assert_array_equal(snapshot, magnitudes)
