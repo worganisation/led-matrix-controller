@@ -7,21 +7,30 @@ import importlib
 import sys
 import threading
 import time
+from contextlib import closing
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import numpy as np
 import pytest
+from content import Clock, Combination, GifViewer
 from content.audio_visualiser import AudioVisualiser
+from content.base import StopType
+from content.bass_jelly import BassJelly
+from content.setting import ParameterSetting
+from models.matrix import Matrix
 from paho.mqtt.client import MQTTMessage
 from scipy.fft import rfftfreq
 from utils import helpers
+from utils.helpers import AudioStyle
 from utils.mqtt import MqttClient
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
     from types import ModuleType
+
+    from numpy.typing import NDArray
 
 
 @pytest.fixture
@@ -264,3 +273,263 @@ def test_plain_text_current_content_dispatch(
     assert processor.current_content is None
     assert not processor.active
     assert processor_module.CURRENT_CONTENT_TOPIC in wrapper._topics
+
+
+def _tone(hz: int, hops: int, rate: int = 44100) -> NDArray[np.int16]:
+    """Produce a phase-continuous PCM tone in 10 ms chunks.
+
+    Args:
+        hz: Frequency in Hz, or zero for silence.
+        hops: Number of chunks.
+        rate: Samples per second.
+
+    Returns:
+        One row of mono samples per capture read.
+    """
+    samples = np.arange(hops * (rate // 100))
+    wave = np.sin(2 * np.pi * hz * samples / rate)
+    pcm: NDArray[np.int16] = (12000 * wave).astype(np.int16)
+    return pcm.reshape(hops, -1)
+
+
+def test_peak_telemetry_matches_spectrum_gain(processor_module: ModuleType) -> None:
+    """Scale a quieter repeat against the reported peak.
+
+    Args:
+        processor_module: Audio processor with disconnected hardware and MQTT.
+    """
+    processor = processor_module.AudioProcessor()
+    tone = _tone(1000, 1)[0]
+    processor.normalise_magnitudes(tone)
+    peak = processor.mqtt.publish.call_args.args[1]
+
+    quieter = processor.normalise_magnitudes(tone // 2)
+    assert peak == pytest.approx(np.abs(np.fft.rfft(tone))[10])
+    assert quieter[10] == pytest.approx(0.5, abs=0.001)
+
+
+def test_jelly_kick_sustain_and_release(processor_module: ModuleType) -> None:
+    """A low note propels the bell once, then glows and fades back to drift.
+
+    Args:
+        processor_module: Audio processor with disconnected hardware and MQTT.
+    """
+    processor = processor_module.AudioProcessor()
+    processor._configure_fft(AudioStyle.BASS_JELLY, 441, 44100)
+    motion = BassJelly()
+    bin_hz = 44100 / processor.fft_size
+    bass = _tone(75, 100)
+
+    for samples in _tone(0, 200):
+        motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
+
+    assert motion.bass == motion.kick == 0
+    for samples in bass[:3]:
+        motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
+
+    assert motion.kick > 0.8
+    initial_lift = motion.lift
+    contracted = motion.render()
+    for samples in bass[3:12]:
+        motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
+
+    assert motion.lift > initial_lift
+    for samples in bass[12:]:
+        spectrum = processor.normalise_magnitudes(samples)
+        motion.advance(spectrum, bin_hz, 0.01)
+
+    assert spectrum.argmax() * bin_hz == 75
+    assert motion.kick < 0.01
+    assert motion.bass > 0.9
+    expanded = motion.render()
+    assert expanded.shape == (64, 64, 4)
+    assert expanded[:, :, 0].sum() > contracted[:, :, 0].sum()
+
+    for samples in _tone(0, 150):
+        motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
+
+    assert motion.bass < 0.01
+    still = motion.render()
+    motion.advance(np.zeros_like(spectrum), bin_hz, 0.25)
+    assert np.any(motion.render() != still)
+
+
+@pytest.mark.parametrize("hz", [700, 7000])
+def test_jelly_upper_bands(processor_module: ModuleType, hz: int) -> None:
+    """Distinguish flowing strands and sparse sparkles at a different input rate.
+
+    Args:
+        processor_module: Audio processor with disconnected hardware and MQTT.
+        hz: Midrange or treble tone frequency.
+    """
+    processor = processor_module.AudioProcessor()
+    processor._configure_fft(AudioStyle.BASS_JELLY, 480, 48000)
+    motion = BassJelly()
+    bin_hz = 48000 / processor.fft_size
+    for samples in _tone(hz, 100, 48000):
+        motion.advance(processor.normalise_magnitudes(samples), bin_hz, 0.01)
+
+    assert motion.bass < 0.01
+    if hz == 700:
+        assert motion.mids > 0.9
+        assert motion.flow > 1.8 * motion.elapsed
+    else:
+        assert motion.treble > 0.9
+        lit = motion.render()
+        motion.treble = 0
+        assert 0 < np.any(lit != motion.render(), axis=-1).sum() <= 11
+
+
+def test_style_switch_on_running_stream(
+    processor_module: ModuleType,
+    frames: helpers.AudioFrameBuffer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Switch both ends of a real buffer between transforms on the same stream.
+
+    Args:
+        processor_module: Audio processor with disconnected hardware and MQTT.
+        frames: Isolated shared memory for the worker and renderer.
+        monkeypatch: Isolate the content registry.
+    """
+    monkeypatch.setattr("content.base._CONTENT_STORE", {})
+    visualiser = AudioVisualiser()
+    style = visualiser.settings["style"]
+    style.matrix = Mock()
+    processor = processor_module.AudioProcessor()
+    processor._on_current_content_message(visualiser.id)
+    callbacks = {
+        call.args[0]: call.args[1]
+        for call in processor.mqtt.add_topic_callback.call_args_list
+    }
+    select_window = callbacks[style.mqtt_topic]
+    stream = processor_module.pyaudio.PyAudio.return_value.open.return_value
+    tone = _tone(1000, 1).tobytes()
+    stream.read.side_effect = [tone, *(chunk.tobytes() for chunk in _tone(75, 4)), tone]
+
+    def available() -> Iterator[int]:
+        """Interleave commands and rendering with complete capture reads.
+
+        Yields:
+            Available samples for each poll on the worker thread.
+        """
+        yield 441
+        next(animation)
+        spectrum = visualiser.get_content()
+        assert np.all(spectrum[visualiser.freq_bin_indices == 10] == (255, 0, 0, 255))
+
+        style.on_message("bass_jelly")
+        select_window("bass_jelly")
+        # A command during an empty poll takes effect on the next capture iteration.
+        yield 0
+        yield from (441,) * 4
+        next(animation)
+        assert visualiser._jelly.kick > 0.8
+        assert np.all(visualiser.get_content()[:, :, 3] == 255)
+
+        style.on_message("spectrum")
+        select_window("spectrum")
+        yield 0
+        yield 441
+        next(animation)
+        np.testing.assert_array_equal(visualiser.get_content(), spectrum)
+        assert frames.read(np.zeros(221), 441, 44100)
+        processor._shutdown.set()
+        yield 0
+
+    with closing(iter(visualiser)) as animation:
+        stream.get_read_available.side_effect = available()
+        processor._run_stream()
+
+    processor_module.pyaudio.PyAudio.return_value.open.assert_called_once()
+
+
+def test_missed_read_holds_briefly_then_expires(
+    frames: helpers.AudioFrameBuffer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Hold the spectrum across a busy read and clear it if capture stalls.
+
+    Args:
+        frames: Isolated shared memory with an independently lockable writer.
+        monkeypatch: Isolate the registry and supply a deterministic clock.
+    """
+    monkeypatch.setattr("content.base._CONTENT_STORE", {})
+    clock = Mock()
+    clock.monotonic.return_value = 100
+    monkeypatch.setattr(helpers, "time", clock)
+    monkeypatch.setattr("content.audio_visualiser.monotonic", clock.monotonic)
+    visualiser = AudioVisualiser()
+    frames.write(np.ones(221), 441, 44100)
+
+    with closing(iter(visualiser)) as animation:
+        next(animation)
+        lit = visualiser.get_content()
+        assert lit.any()
+
+        fcntl.flock(frames._fd, fcntl.LOCK_EX)
+        try:
+            clock.monotonic.return_value += 0.01
+            next(animation)
+            np.testing.assert_array_equal(visualiser.get_content(), lit)
+        finally:
+            fcntl.flock(frames._fd, fcntl.LOCK_UN)
+
+        clock.monotonic.return_value += 0.1
+        next(animation)
+        assert not visualiser.get_content().any()
+
+
+def test_jelly_and_clock_resume_after_doorbell(
+    frames: helpers.AudioFrameBuffer,
+    monkeypatch: pytest.MonkeyPatch,
+    mqtt_client: MqttClient,
+) -> None:
+    """Interrupt and resume a live jellyfish background with the clock in front.
+
+    Args:
+        frames: Isolated audio transport.
+        monkeypatch: Supply an in-memory matrix and run its queue synchronously.
+        mqtt_client: Disconnected broker client.
+    """
+    monkeypatch.setattr("content.base._CONTENT_STORE", {})
+    monkeypatch.setattr(
+        "models.matrix.mtrx.RGBMatrix",
+        Mock(return_value=Mock(width=64, height=64)),
+    )
+    monkeypatch.setattr(Matrix, "_start_content_thread", Mock())
+    monkeypatch.setattr(ParameterSetting, "_MQTT_CLIENT", mqtt_client, raising=False)
+    matrix = Matrix(
+        mqtt_client=mqtt_client,
+        content_works_with={Clock: {AudioVisualiser}, AudioVisualiser: {Clock}},
+    )
+    visualiser = AudioVisualiser(style=AudioStyle.BASS_JELLY)
+    clock = Clock()
+    combination = Combination()
+    alert = GifViewer(path=Path("alert/bell.gif"))
+    matrix.register_content(visualiser, clock, combination, alert)
+    frames.write(np.zeros(883), 1764, 44100)
+
+    matrix.request_content({"id": visualiser.id, "priority": 10})
+    matrix.request_content({"id": clock.id, "priority": 15})
+    matrix.current_content, parameters = matrix._get_next_content()
+    assert matrix.current_content is combination
+    with closing(iter(combination)) as animation:
+        next(animation)
+        assert np.any(np.all(combination.get_content() == 255, axis=-1))
+        matrix.request_content({"id": alert.id, "priority": 1})
+        assert combination.stop_reason is StopType.PRIORITY
+
+    matrix._handle_content_stop(parameters, Mock())
+    assert matrix._get_next_content()[0] is alert
+    assert matrix._get_next_content()[0] is combination
+    with closing(iter(combination)) as resumed:
+        next(resumed)
+        assert combination.content_ids == (visualiser.id, clock.id)
+        assert visualiser.active
+        assert clock.active
+        assert visualiser.style is AudioStyle.BASS_JELLY
+        assert visualiser.priority == 10
+
+    matrix.current_content = None
+    alert.image.close()

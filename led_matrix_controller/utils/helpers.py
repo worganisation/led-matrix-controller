@@ -10,7 +10,7 @@ import re
 import struct
 import tempfile
 import time
-from enum import Enum
+from enum import Enum, StrEnum, auto
 from functools import lru_cache
 from pathlib import Path
 from typing import TYPE_CHECKING, overload
@@ -116,6 +116,28 @@ def hex_to_rgba(hex_code: str) -> tuple[int, int, int, int]:
     return r, g, b, a
 
 
+class AudioStyle(StrEnum):
+    """Select the frequency resolution for a visualiser style."""
+
+    SPECTRUM = auto()
+    BASS_JELLY = auto()
+
+    def fft_size(self, chunk_size: int, sample_rate: int) -> int:
+        """Keep the capture hop independent of the bass analysis window.
+
+        Args:
+            chunk_size: Samples per capture read.
+            sample_rate: Samples per second.
+
+        Returns:
+            Samples per transform, spanning at least 40 ms for Bass Jelly.
+        """
+        if self is AudioStyle.BASS_JELLY:
+            return max(4, chunk_size, round(sample_rate * 0.04))
+
+        return chunk_size
+
+
 class AudioFrameBuffer:
     """Share a fixed-capacity FFT frame between independently restarted services.
 
@@ -124,6 +146,8 @@ class AudioFrameBuffer:
     """
 
     def __init__(self) -> None:
+        """Open the shared FFT mapping and initialise the reader timestamp."""
+        self.timestamp = 0.0
         name = hashlib.sha256(AUDIO_VISUALISER_SHM_NAME.encode()).hexdigest()[:16]
         path = _AUDIO_FRAME_DIRECTORY / f"matrix-audio-{name}.frames"
         self._fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
@@ -174,7 +198,16 @@ class AudioFrameBuffer:
         chunk_size: int,
         sample_rate: int,
     ) -> bool:
-        """Copy a matching fresh frame without blocking the rendering thread."""
+        """Copy a matching frame and its capture timestamp without blocking.
+
+        Args:
+            destination: Output FFT bins.
+            chunk_size: Expected number of samples per transform.
+            sample_rate: Expected input samples per second.
+
+        Returns:
+            Whether a complete frame was copied. Misses preserve the last snapshot.
+        """
         try:
             fcntl.flock(self._fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -197,6 +230,7 @@ class AudioFrameBuffer:
                 offset=_AUDIO_HEADER.size,
             )
             np.copyto(destination, source)
+            self.timestamp = timestamp
             return True
         finally:
             fcntl.flock(self._fd, fcntl.LOCK_UN)

@@ -159,7 +159,11 @@ def test_snake_discovery_restores_commands_and_live_counts(
 
 
 def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
-    """Settings keep their IDs, bounds, enum choices and JSON command encoding."""
+    """Check control IDs, bounds, enum choices and JSON command encoding.
+
+    Args:
+        mqtt_client: Disconnected client with recorded Paho calls.
+    """
     contents = tuple(item for item in get_library() if isinstance(item, DynamicContent))
     register_discovery(mqtt_client, contents)
     mqtt_client._on_connect(
@@ -207,6 +211,9 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     sorter = configs["mtrxpi_sorter_algorithm"]
     assert "Bubblesort" in sorter["options"]
     assert sorter["command_template"] == "{{ slugify(value) | tojson }}"
+    style = configs["mtrxpi_audio_visualiser_style"]
+    assert style["default_entity_id"] == "select.mtrxpi_audio_visualiser_style"
+    assert style["options"] == ["Spectrum", "Bass Jelly"]
     switch = configs["mtrxpi_sorter_randomize_algorithm"]
     assert switch["payload_on"] == switch["state_on"] == "true"
     assert switch["payload_off"] == switch["state_off"] == "false"

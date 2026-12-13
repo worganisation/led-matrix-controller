@@ -1,20 +1,22 @@
-"""Windows Media Player? ;_;"""  # ruff:ignore[missing-terminal-punctuation]
+"""Display the incoming audio as a spectrum or a school of jellyfish."""
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
 from json import dumps
-from typing import TYPE_CHECKING, Annotated, Final
+from time import monotonic
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final
 
 import numpy as np
 from content.setting import ParameterSetting, TransitionableParameterSetting
 from numpy.typing import NDArray  # ruff:ignore[typing-only-third-party-import]
 from scipy.fft import rfftfreq
 from utils import const, hex_to_rgba
-from utils.helpers import MAX_AUDIO_CHUNK_SIZE, AudioFrameBuffer
+from utils.helpers import MAX_AUDIO_CHUNK_SIZE, AudioFrameBuffer, AudioStyle
 from wg_utilities.loggers import get_streaming_logger
 
+from .bass_jelly import BassJelly
 from .dynamic_content import DynamicContent
 
 if TYPE_CHECKING:
@@ -32,6 +34,13 @@ HEX_CODE_PATTERN: Final[re.Pattern[str]] = re.compile(
 @dataclass(kw_only=True, slots=True)
 class AudioVisualiser(DynamicContent):
     """Visualise the audio from an incoming mic/aux feed."""
+
+    IS_OPAQUE: ClassVar[bool] = True
+    style: Annotated[AudioStyle, ParameterSetting(icon="mdi:waveform")] = (
+        AudioStyle.SPECTRUM
+    )
+    _jelly: BassJelly = field(default_factory=BassJelly, init=False, repr=False)
+    _jelly_frame: NDArray[np.int_] | None = field(default=None, init=False, repr=False)
 
     low_freq_x: Annotated[
         int,
@@ -173,32 +182,61 @@ class AudioVisualiser(DynamicContent):
         self.update_frequency_foci()
 
     def refresh_content(self) -> Generator[None, None, None]:
-        """Continuously updates the visualizer's pixel grid with audio frequency magnitudes.
+        """Consume the latest matching transform without waiting for capture.
 
-        While active, reads audio data from shared memory, maps magnitudes to colormap indices,
-        and updates the display grid based on frequency bin mappings. Yields control after each update
-        to allow asynchronous operation.
+        Yields:
+            A tick after preparing the selected visualisation.
         """
         frames = AudioFrameBuffer()
+        previous = monotonic()
+        last_draw = -1.0
+        configuration = None
         audio = np.empty(0, dtype=np.float64)
         try:
             while self.active:
                 chunk_size, sample_rate, indices = self._frequency_mapping
-                if audio.size != chunk_size // 2 + 1:
-                    audio = np.zeros(chunk_size // 2 + 1, dtype=np.float64)
+                style = self.style
+                fft_size = style.fft_size(chunk_size, sample_rate)
+                if configuration != (style, chunk_size, sample_rate):
+                    configuration = (style, chunk_size, sample_rate)
+                    audio = np.zeros(fft_size // 2 + 1, dtype=np.float64)
+                    hold_seconds = min(1.0, max(0.05, 2 * chunk_size / sample_rate))
+                    last_draw = -1.0
 
-                if not frames.read(audio, chunk_size, sample_rate):
+                frames.read(audio, fft_size, sample_rate)
+                now = monotonic()
+                if now - frames.timestamp > hold_seconds:
                     audio.fill(0)
 
-                audio_ints = np.clip(
-                    audio * self.colormap_length,
-                    0,
-                    len(self.colormap) - 1,
-                ).astype(np.int_)
-                self.pixels[:, :] = audio_ints[indices]
+                if style is AudioStyle.BASS_JELLY:
+                    self._jelly.advance(audio, sample_rate / fft_size, now - previous)
+                    if now - last_draw >= 1 / 40:
+                        self._jelly_frame = self._jelly.render()
+                        last_draw = now
+                else:
+                    self._jelly_frame = None
+                    audio_ints = np.clip(
+                        audio * self.colormap_length,
+                        0,
+                        len(self.colormap) - 1,
+                    ).astype(np.int_)
+                    self.pixels[:, :] = audio_ints[indices]
+
+                previous = now
                 yield
         finally:
             frames.close()
+
+    def get_content(self) -> NDArray[np.int_]:
+        """Return the last completed frame even during a concurrent style change.
+
+        Returns:
+            Jellyfish RGBA pixels or the spectrum mapped through its chosen palette.
+        """
+        if self._jelly_frame is not None:
+            return self._jelly_frame
+
+        return DynamicContent.get_content(self)
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
         """Update the colormap."""
