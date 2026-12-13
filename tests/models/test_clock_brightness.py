@@ -41,6 +41,9 @@ def test_visible_clock_pixels(
     clock = Clock()
     matrix.register_content(clock)
     clock.settings["brightness"].on_message(level)
+    clock.settings["brightness"].on_message(raw_payload=False)
+    assert clock.brightness == level
+
     clock.settings["independent_brightness"].on_message(raw_payload=True)
     clock.pixels[0, :2] = 1
     x, y = clock.position
