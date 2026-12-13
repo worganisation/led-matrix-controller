@@ -19,7 +19,8 @@ from wg_utilities.loggers import get_streaming_logger
 
 from .audio_motion import AudioMotion
 from .audio_scenes import render_scene
-from .audio_scenes.dancers import DEFAULT_GROOVINESS
+from .audio_scenes.dancers import DEFAULT_GROOVINESS, load_dance_sheet
+from .audio_scenes.london import load_traffic_sprites
 from .audio_scenes.rave.looks import (
     PRESETS,
     PRINTWORKS,
@@ -268,8 +269,12 @@ class AudioVisualiser(DynamicContent):
     """
 
     def __post_init__(self) -> None:
-        """Initialize the audio visualiser."""
+        """Prepare the visualiser and its artwork before matrix initialisation."""
         DynamicContent.__post_init__(self)
+
+        # The matrix driver drops privileges to a user that cannot traverse /home/pi.
+        load_dance_sheet()
+        load_traffic_sprites()
 
         self._rave = Rave(
             self._look(),

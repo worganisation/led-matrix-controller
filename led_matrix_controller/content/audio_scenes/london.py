@@ -180,8 +180,8 @@ def _wet_road(draw: ImageDraw.ImageDraw, motion: AudioMotion) -> None:
 
 
 @cache
-def _fleet() -> tuple[Image.Image, ...]:
-    """Split the bottom-aligned sprites in the same order as their reflections.
+def load_traffic_sprites() -> tuple[Image.Image, ...]:
+    """Decode and cache the bottom-aligned sprites in reflection order.
 
     Returns:
         Transparent vehicle images at their native resolution.
@@ -281,7 +281,7 @@ def _traffic(image: Image.Image, motion: AudioMotion) -> None:
         motion: Midrange-driven travel clock.
     """
     vehicle, progress = _passing_vehicle(motion.flow)
-    sprite = _fleet()[vehicle]
+    sprite = load_traffic_sprites()[vehicle]
     if vehicle == _AMBULANCE:
         sprite = sprite.copy()
         draw = ImageDraw.Draw(sprite)

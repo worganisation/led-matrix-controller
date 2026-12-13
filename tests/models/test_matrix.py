@@ -590,7 +590,7 @@ def test_existing_combination_reprioritizes_without_duplicate_members() -> None:
 
 
 def test_render_progress_is_published_only_after_a_frame() -> None:
-    """Report render freshness without publishing at the display frame rate."""
+    """Publish the first and third frame, with the second inside the rate limit."""
     matrix = Mock(spec=Matrix)
     matrix.tick = 0
     matrix._last_progress_publish = 0.0
@@ -602,10 +602,10 @@ def test_render_progress_is_published_only_after_a_frame() -> None:
     matrix.mqtt_client = Mock()
     matrix.mqtt_topic.return_value = "/test/matrix/render-progress"
 
-    with patch("models.matrix.monotonic", side_effect=[10.0, 10.1, 15.0]):
-        Matrix.swap_canvas(matrix)
-        Matrix.swap_canvas(matrix)
-        Matrix.swap_canvas(matrix)
+    with patch("models.matrix.monotonic") as clock:
+        for now in (10.0, 10.1, 15.0):
+            clock.return_value = now
+            Matrix.swap_canvas(matrix)
 
     assert matrix.tick == 3
     assert matrix.mqtt_client.publish.call_count == 2

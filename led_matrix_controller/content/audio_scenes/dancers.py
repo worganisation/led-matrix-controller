@@ -299,8 +299,8 @@ def _alien(
 
 
 @cache
-def _routines() -> Image.Image:
-    """Load the transparent poses for Egyptian, Thriller, YMCA and the Dab.
+def load_dance_sheet() -> Image.Image:
+    """Decode and cache the transparent poses for Egyptian, Thriller, YMCA and the Dab.
 
     Returns:
         One row per beat, with four consecutive rows for each routine.
@@ -331,7 +331,7 @@ def _routine_frame(motion: AudioMotion, grooviness: int) -> Image.Image | None:
     if (phrase + 1) % interval:
         return None
 
-    sheet = _routines()
+    sheet = load_dance_sheet()
     routine = phrase // interval
     row = (routine * 4 + beat) % (sheet.height // 64)
     column = min(int(motion.beat_age * _ROUTINE_FPS), sheet.width // 64 - 1)
