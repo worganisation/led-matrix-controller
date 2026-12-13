@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from math import ceil, exp
+from dataclasses import dataclass, field
+from math import ceil, exp, sqrt
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -53,6 +53,57 @@ def _follow(level: float, target: float, dt: float) -> float:
 
 
 @dataclass(slots=True)
+class _Band:
+    """One equaliser column with a falling bar and a briefly held peak."""
+
+    low: int
+    high: int
+    gain: float
+    level: float = 0
+    peak: float = 0
+    hold: float = 0
+
+    def advance(self, audio: NDArray[np.float64], bin_hz: float, dt: float) -> None:
+        """Catch short transients, then release the bar before the peak marker.
+
+        Args:
+            audio: Normalised FFT magnitudes.
+            bin_hz: Frequency spacing in Hz.
+            dt: Elapsed playback seconds.
+        """
+        strength = sqrt(_level(audio, bin_hz, self.low, self.high, self.gain))
+        self.level = max(strength, self.level * exp(-dt / 0.12))
+        if strength >= self.peak:
+            self.peak = strength
+            self.hold = 0.18
+            return
+
+        falling = max(0.0, dt - self.hold)
+        self.hold = max(0.0, self.hold - dt)
+        self.peak = max(self.level, self.peak - 2.5 * falling)
+
+
+def _equaliser() -> tuple[_Band, ...]:
+    """Space bands roughly by octave and boost the quieter upper harmonics.
+
+    Returns:
+        Independent meter state for each column, ordered from bass to treble.
+    """
+    return (
+        _Band(40, 100, 1.0),
+        _Band(100, 175, 1.1),
+        _Band(175, 300, 1.3),
+        _Band(300, 500, 1.5),
+        _Band(500, 900, 1.7),
+        _Band(900, 1600, 2.0),
+        _Band(1600, 2700, 2.5),
+        _Band(2700, 4700, 3.0),
+        _Band(4700, 8400, 3.5),
+        _Band(8400, 16000, 4.0),
+    )
+
+
+@dataclass(slots=True)
 class AudioMotion:
     """Keep motion continuous across display ticks and priority interruptions."""
 
@@ -64,6 +115,7 @@ class AudioMotion:
     mids: float = 0
     treble: float = 0
     beat: int = 0
+    bands: tuple[_Band, ...] = field(default_factory=_equaliser)
     _last_beat: float = -1
 
     @property
@@ -85,7 +137,7 @@ class AudioMotion:
         return self.bounce if self.beat % 2 else -self.bounce
 
     def advance(self, audio: NDArray[np.float64], bin_hz: float, dt: float) -> None:
-        """Track bass attacks, sustained energy and the midrange-driven motion clock.
+        """Track attacks, band levels, held peaks and the midrange-driven clock.
 
         Args:
             audio: Normalised FFT magnitudes.
@@ -104,5 +156,8 @@ class AudioMotion:
         self.bass = _follow(self.bass, bass, dt)
         self.mids = _follow(self.mids, _level(audio, bin_hz, 250, 2500, 1.6), dt)
         self.treble = _follow(self.treble, _level(audio, bin_hz, 4000, 12000, 4), dt)
+        for band in self.bands:
+            band.advance(audio, bin_hz, dt)
+
         self.elapsed += dt
         self.flow += dt * (1 + self.mids)

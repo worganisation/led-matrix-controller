@@ -129,8 +129,41 @@ def _dragon(draw: ImageDraw.ImageDraw, motion: AudioMotion) -> None:
         draw.circle(target, round(3 * charge), _FOAM)
 
 
+def _skyline(draw: ImageDraw.ImageDraw, motion: AudioMotion) -> None:
+    """Light each tower from street level and hold one window at the recent peak.
+
+    Args:
+        draw: City canvas below the monsters.
+        motion: Bass-to-treble meters and the impact of the current kick.
+    """
+    heights = (5, 4, 6, 5, 4, 5, 3, 5, 4, 6)
+    lights = ("#e5ac46", "#e98e36", "#f5682d", "#ff4235")
+    for i, (floors, band) in enumerate(zip(heights, motion.bands, strict=True)):
+        left = i * 64 // len(heights)
+        right = (i + 1) * 64 // len(heights) - 1
+        roof = 63 - floors * 3 + round(motion.kick)
+        draw.rectangle((left, roof, right, 63), _INK)
+        draw.line((left, roof, right - 1, roof), "#754368")
+
+        level = round(floors * band.level)
+        peak = round(floors * band.peak)
+        for floor in range(1, floors + 1):
+            row = 65 - floor * 3
+            tint = round((floor - 1) * (len(lights) - 1) / (floors - 1))
+            for side, col in enumerate((left + 1, left + 4)):
+                if floor <= level:
+                    colour = lights[tint]
+                elif floor == peak and side == i % 2:
+                    colour = "#ffd979"
+                else:
+                    occupied = (i * 7 + floor * 3 + side) % 9 == 0
+                    colour = "#80563c" if occupied else "#302843"
+
+                draw.line((col, row, col + 1, row), colour)
+
+
 def kaiju_clash(motion: AudioMotion) -> Image.Image:
-    """Stage a duel against a sunset with high-frequency sparks and window flashes.
+    """Stage a duel over an equaliser skyline with high-frequency sparks.
 
     Args:
         motion: Shared beat and band envelopes.
@@ -165,16 +198,7 @@ def kaiju_clash(motion: AudioMotion) -> Image.Image:
         draw.line((cx, cy - length, cx, cy + length), "white")
         draw.circle((cx, cy), round(3 * impact), "#fff5b3")
 
-    for i in range(10):
-        x = 7 * i - 2
-        roof = 55 - (11 * i % 10) + round(2 * motion.kick)
-        draw.rectangle((x, roof, x + 6, 63), _INK)
-        draw.line((x, roof, x + 5, roof), "#754368")
-        for row in range(roof + 2, 63, 3):
-            for col in (x + 1, x + 4):
-                glow = (col * 3 + row * 7) % 11
-                colour = _GOLD if glow < 1 + motion.treble * 30 else "#574779"
-                draw.line((col, row, col + 1, row), colour)
+    _skyline(draw, motion)
 
     for i in range(min(28, round(75 * motion.treble))):
         phase = (motion.elapsed * 2 + i * 0.37) % 1
