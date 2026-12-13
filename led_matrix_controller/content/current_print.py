@@ -272,14 +272,32 @@ class CurrentPrint(DynamicContent):
             if (
                 not self._playback
                 or not previous
-                or (state.phase, state.position, state.size)
-                != (previous.phase, previous.position, previous.size)
+                or (state.phase, state.size) != (previous.phase, previous.size)
             ):
-                self._schedule(
-                    previous.position
-                    if previous and self._playback and not state.paused
-                    else None,
-                )
+                self._schedule()
+            elif state.position != previous.position:
+                self._advance(previous.position, state)
+
+    def _advance(self, start: int | None, state: PreviewState) -> None:
+        """Keep one render in flight while the same job advances.
+
+        Args:
+            start: Previously confirmed file position.
+            state: Latest report for the same run and asset.
+        """
+        if (
+            state.paused
+            or state.phase != "ready"
+            or start is None
+            or state.position is None
+            or not start < state.position <= (state.size or 0)
+        ):
+            self._schedule()
+            return
+
+        # The worker picks up the latest position after publishing its current batch.
+        if not self._refresh or not self._refresh.is_alive():
+            self._schedule(start)
 
     def _expire(self, state: PreviewState) -> None:
         """Release the item if the timer still owns its lease.
@@ -401,6 +419,7 @@ class CurrentPrint(DynamicContent):
             ):
                 return
 
+            self._refresh = None
             previous = self._playback
             if previous and previous.finished and finished:
                 previous.frames = frames
@@ -413,6 +432,9 @@ class CurrentPrint(DynamicContent):
                     self._progress(None)
                 if self._queue:
                     self._queue(4)
+
+            if self._state.position != state.position:
+                self._schedule(state.position)
 
     def refresh_content(self) -> Generator[None, None, None]:
         """Pick a prepared frame, retaining the job clock across interruptions.

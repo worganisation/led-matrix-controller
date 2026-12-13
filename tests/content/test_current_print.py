@@ -15,6 +15,7 @@ from content.current_print import CurrentPrint
 from content.print_progress import PrintProgress
 from content.raining_grid import State
 from models.matrix import Matrix
+from print_preview import bed
 from print_preview.bed import AMBER, GREEN, POST, prepare_frames, toolpath
 from print_preview.protocol import ACTIVE_POLL
 from print_preview.render import Projection, camera, motion
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from numpy.typing import NDArray
+    from PIL.Image import Image
 
 
 def build_assets(directory: Path) -> None:
@@ -267,6 +269,8 @@ def test_frame_rate_applies_to_next_confirmed_interval(
 
     fast = advance(70)
     assert len(fast.frames) == 60 * ACTIVE_POLL
+    assert 1 < len({id(frame) for frame in fast.frames}) < len(fast.frames)
+    assert tuple(fast.frames[-1][26, 22, :3]) == current_print.MINT
     now += 1.5
     assert fast.frame() is fast.frames[90]
     now += 1.5
@@ -351,6 +355,78 @@ def test_pause_interrupt_resume_and_park(
     with pytest.raises(StopIteration):
         next(iter(preview))
 
+    preview.receive({"run": "", "phase": "idle", "expires": 0})
+
+
+def test_slow_batch_advances_then_catches_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Keep moving when progress reports arrive faster than the renderer.
+
+    Args:
+        tmp_path: Isolated preview directory.
+        monkeypatch: Local content registry, runtime path and rendering delay.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(current_print, "DIRECTORY", tmp_path)
+    run = "d" * 32 + "-slow"
+    build_assets(tmp_path / run)
+    preview = CurrentPrint(frame_rate=60)
+    lease = {"run": run, "phase": "ready", "size": 100, "expires": time() + 90}
+    preview.receive({**lease, "position": 20})
+    assert preview._refresh is not None
+    preview._refresh.join(timeout=3)
+    initial = preview._playback
+    assert initial is not None
+
+    entered = Event()
+    release = Event()
+    catch_up = Event()
+    fit = bed.fit
+
+    def delayed_fit(image: Image, size: int) -> NDArray[np.uint8]:
+        """Hold the batch until two more position reports have arrived.
+
+        Args:
+            image: Composed scene.
+            size: Display scale percentage.
+
+        Returns:
+            The scaled panel pixels.
+        """
+        entered.set()
+        gate = release if preview._playback is initial else catch_up
+        assert gate.wait(3)
+        return fit(image, size)
+
+    monkeypatch.setattr(bed, "fit", delayed_fit)
+    preview.receive({**lease, "position": 50})
+    first = preview._refresh
+    try:
+        assert entered.wait(3)
+        preview.receive({**lease, "position": 60})
+        preview.receive({**lease, "position": 70})
+    finally:
+        release.set()
+
+    first.join(timeout=3)
+    try:
+        moving = preview._playback
+        assert moving is not None
+        assert moving is not initial
+        assert len(moving.frames) == 60 * ACTIVE_POLL
+        assert np.any(moving.frames[0] != moving.frames[-1])
+        latest = preview._refresh
+        assert latest is not None
+    finally:
+        catch_up.set()
+
+    latest.join(timeout=3)
+    complete = preview._playback
+    assert complete is not None
+    assert tuple(complete.frames[-1][26, 22, :3]) == current_print.MINT
+    assert tuple(complete.frames[-1][60, 41, :3]) == AMBER
     preview.receive({"run": "", "phase": "idle", "expires": 0})
 
 
