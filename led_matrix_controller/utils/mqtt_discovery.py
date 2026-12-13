@@ -10,8 +10,6 @@ from content.current_print import COLOUR_TOPIC, CurrentPrint
 from content.setting import TransitionableSettingMixin
 from print_preview.protocol import IMAGE_TOPIC
 
-from .helpers import AudioStyle
-
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
@@ -22,7 +20,15 @@ if TYPE_CHECKING:
 
 
 def _title(value: str) -> str:
-    return value.replace("-", " ").replace("_", " ").title()
+    """Format a matrix identifier as a Home Assistant label.
+
+    Args:
+        value: Content ID, setting slug or option value.
+
+    Returns:
+        The display name with a lowercase "vs" between names.
+    """
+    return value.replace("-", " ").replace("_", " ").title().replace(" Vs ", " vs ")
 
 
 def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | None:
@@ -50,22 +56,14 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
             step=1 if setting.type_ is int else max(0.001, transition_rate),
             unit_of_measurement=setting.unit_of_measurement or " ",
         )
-    elif setting.type_ is AudioStyle:
-        domain = "select"
-        labels = {style.value: _title(style) for style in AudioStyle}
-        labels[AudioStyle.KAIJU_CLASH.value] = "Godzilla vs Kong"
-        commands = {label: command for command, label in labels.items()}
-        payload.update(
-            options=list(labels.values()),
-            command_template="{{ " + dumps(commands) + "[value] | tojson }}",
-            value_template="{{ " + dumps(labels) + "[value_json] }}",
-        )
     elif issubclass(setting.type_, StrEnum):
         domain = "select"
         payload.update(
             options=[_title(option) for option in setting.type_],
             command_template="{{ slugify(value) | tojson }}",
-            value_template="{{ value_json.replace('_', ' ').title() }}",
+            value_template=(
+                "{{ value_json.replace('_', ' ').title().replace(' Vs ', ' vs ') }}"
+            ),
         )
     elif setting.type_ is bool:
         domain = "switch"
