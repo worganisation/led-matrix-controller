@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+from functools import cache
 from math import sin
 from typing import TYPE_CHECKING, Final, NamedTuple
 
-from PIL import ImageDraw
+from PIL import Image, ImageDraw
+from utils.const import ASSETS_DIRECTORY
 
 from .pixels import sky, stars
 
 if TYPE_CHECKING:
     from content.audio_motion import AudioMotion
-    from PIL import Image
 
 _INK = "#09112d"
 _SNOW = "#ecfdff"
@@ -20,6 +21,9 @@ _LEAD: Final = 32
 _BLINK: Final = 0.99
 DEFAULT_GROOVINESS: Final = 50
 _SIDE_KICK_BEAT: Final = 3
+_FREQUENT_ROUTINES: Final = 75
+_ROUTINE_TIMEOUT: Final = 0.75
+_ROUTINE_FPS: Final = 32
 
 
 def _penguin(
@@ -294,8 +298,49 @@ def _alien(
     draw.arc((chest - 2, head + 2, chest + 2, head + 5), 0, 180, _INK)
 
 
+@cache
+def _routines() -> Image.Image:
+    """Load the transparent poses for Egyptian, Thriller, YMCA and the Dab.
+
+    Returns:
+        One row per beat, with four consecutive rows for each routine.
+    """
+    with Image.open(ASSETS_DIRECTORY / "images" / "alien-dances.png") as sheet:
+        return sheet.convert("RGBA")
+
+
+def _routine_frame(motion: AudioMotion, grooviness: int) -> Image.Image | None:
+    """Advance each routine one pose per kick and hold it between kicks.
+
+    Args:
+        motion: Playback clock and detected beat count.
+        grooviness: Dance intensity controlling the gap between routines.
+
+    Returns:
+        The dancers on a transparent background, or None for the regular steps.
+    """
+    if (
+        grooviness <= DEFAULT_GROOVINESS
+        or not motion.beat
+        or motion.beat_age >= _ROUTINE_TIMEOUT
+    ):
+        return None
+
+    phrase, beat = divmod(motion.beat - 1, 4)
+    interval = 2 if grooviness >= _FREQUENT_ROUTINES else 4
+    if (phrase + 1) % interval:
+        return None
+
+    sheet = _routines()
+    routine = phrase // interval
+    row = (routine * 4 + beat) % (sheet.height // 64)
+    column = min(int(motion.beat_age * _ROUTINE_FPS), sheet.width // 64 - 1)
+    x, y = column * 64, row * 64
+    return sheet.crop((x, y, x + 64, y + 64))
+
+
 def dancing_aliens(motion: AudioMotion, grooviness: int) -> Image.Image:
-    """Light a disco for two extra-terrestrial dance partners.
+    """Light the disco and alternate regular steps with four-beat routines.
 
     Args:
         motion: Current sound and timing cues.
@@ -331,6 +376,10 @@ def dancing_aliens(motion: AudioMotion, grooviness: int) -> Image.Image:
 
     for y in (47, 50, 55, 62):
         draw.line((0, y, 63, y), "#29cbee")
+
+    if (routine := _routine_frame(motion, grooviness)) is not None:
+        image.paste(routine, mask=routine)
+        return image
 
     _alien(draw, motion, 16, "#93fa45", "#25b77b", 1, grooviness)
     _alien(draw, motion, 48, "#ff83de", "#b43ebf", -1, grooviness)
