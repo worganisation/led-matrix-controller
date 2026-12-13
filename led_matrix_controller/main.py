@@ -22,7 +22,7 @@ from content.dynamic_content import DynamicContent
 from content.print_progress import PrintProgress
 from models import Matrix
 from PIL import Image
-from utils import MqttClient
+from utils import MqttClient, const
 from utils.config import SETTINGS
 from utils.mqtt_discovery import register_discovery
 from utils.tracing import display_tracer
@@ -92,6 +92,14 @@ def main() -> None:
         ),
     )
     matrix.register_content(*library)
+
+    audio = next(item for item in library if isinstance(item, AudioVisualiser))
+    mqtt_client.add_topic_callback(
+        f"/{const.HOSTNAME}/{audio.id}/track",
+        audio.receive_track,
+        qos=1,
+    )
+
     preview = next(item for item in library if isinstance(item, CurrentPrint))
     progress = next(item for item in library if isinstance(item, PrintProgress))
     preview.attach(
