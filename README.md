@@ -94,6 +94,10 @@ Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mt
 | Alien Transmission | The Void | Sparse | Giant Eye | Hypnotic | Acid Green |
 | Berlin Underground | Warehouse | Packed | DJ Booth | Blackout | Monochrome |
 | Headliner | Outdoor Festival | On Shoulders | LED Wall | Auto | Spectrum |
+| Golden Hour | Outdoor Festival | Hands Up | Pyramid | Euphoric | Sunset |
+| After Dark | Outdoor Festival | On Shoulders | Pyramid | Laser Tunnel | Midnight |
+
+The Pyramid stage works in any venue. In Outdoor Festival, the Sunset and Midnight palettes add a skyline, distant tents and flags that move with the music. Golden Hour puts the sun behind the hills. After Dark sweeps cyan and violet beams overhead. A strong kick after a quieter passage or at the start of a 16-beat phrase can launch fireworks, with at least eight seconds between displays.
 
 The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. Choose **None** for an empty floor. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
 

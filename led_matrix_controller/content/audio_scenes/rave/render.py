@@ -8,8 +8,9 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from .crowd import audience
+from .festival import paint_festival
 from .hall import X, Y, hall_for, illuminate
-from .looks import Crowd, Lighting, Palette
+from .looks import Crowd, Lighting, Palette, Stage
 
 if TYPE_CHECKING:
     from content.audio_motion import AudioMotion
@@ -17,6 +18,8 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
     from .looks import Rave
+
+_CROWD_OFFSET = 256
 
 # Shadow, haze, bright stage, light source and reflected light on the audience.
 _COLOURS = {
@@ -27,6 +30,8 @@ _COLOURS = {
     Palette.ACID_GREEN: ("03141b", "05634f", "86fc36", "faffb6", "4bfd96"),
     Palette.MONOCHROME: ("101010", "464646", "969696", "ffffff", "d7d7d7"),
     Palette.SPECTRUM: ("0d0629", "4829c4", "f53d7a", "fff9bc", "ff72b4"),
+    Palette.SUNSET: ("100a23", "a42a72", "ff5730", "ffc35e", "ff563a"),
+    Palette.MIDNIGHT: ("100a23", "9351be", "fa47de", "4ce8ff", "962bdb"),
 }
 
 
@@ -51,13 +56,60 @@ def _palette(palette: Palette) -> NDArray[np.float32]:
             [0, 16, 77, 151, 246, 255],
             [0, shadow[i], haze[i], stage[i], lamp[i], min(255, lamp[i] + 28)],
         )
-        table[256:, i] = np.interp(
+        table[_CROWD_OFFSET:, i] = np.interp(
             index,
             [0, 10, 150, 255],
             [0, shadow[i], rim[i], lamp[i]],
         )
 
     return table
+
+
+def _scene(
+    motion: AudioMotion,
+    rave: Rave,
+    rig: Lighting,
+    power: float,
+) -> NDArray[np.float32]:
+    """Colour the stage, sky and crowd before applying global exposure.
+
+    Args:
+        motion: Audio levels, beat movement and animation clocks.
+        rave: Selected look and playback controls.
+        rig: Effective lighting choreography.
+        power: Beat intensity from zero to one.
+
+    Returns:
+        Full-brightness RGB pixels.
+    """
+    look = rave.look
+    light = illuminate(hall_for(look.venue), look.stage, rig, motion, power)
+
+    # Roll bright overlaps towards the lamp colour to keep texture in the haze.
+    highlights = np.maximum(light - 175, 0)
+    light -= highlights * highlights / (80 + highlights)
+    colours = _palette(look.palette)
+    rgb = np.take(colours, light.astype(np.intp), axis=0, mode="clip")
+    if look.stage is Stage.PYRAMID or look.festival_sky:
+        paint_festival(rgb, colours, rave, motion, rig)
+
+    if look.crowd is not Crowd.NONE:
+        people = audience(
+            look.crowd,
+            int(motion.flow * 4) % 24,
+            round(2 * motion.bounce * power),
+        )
+        mask = people > 0
+        reflected = people[mask] * (0.8 + 0.0048 * light[mask].clip(0, 160))
+        indices = (_CROWD_OFFSET + reflected).astype(np.intp)
+        rgb[mask] = np.take(colours, indices, axis=0, mode="clip")
+
+    if look.palette is Palette.SPECTRUM:
+        angle = (X * 0.063 + Y * 0.026 + motion.flow * 0.82)[..., None]
+        rainbow = 0.54 + 0.46 * np.cos(angle + np.array([0, 2.094, 4.189], np.float32))
+        rgb = rainbow * rgb.max(axis=2, keepdims=True)
+
+    return rgb
 
 
 def render_rave(motion: AudioMotion, rave: Rave) -> GridView:
@@ -70,28 +122,9 @@ def render_rave(motion: AudioMotion, rave: Rave) -> GridView:
     Returns:
         Opaque RGBA pixels at native resolution.
     """
-    look = rave.look
-    rig = rave.automatic if look.lighting is Lighting.AUTO else look.lighting
+    rig = rave.automatic if rave.look.lighting is Lighting.AUTO else rave.look.lighting
     power = rave.intensity / 100
-    light = illuminate(hall_for(look.venue), look.stage, rig, motion, power)
-    # Roll bright overlaps towards the lamp colour to keep texture in the haze.
-    highlights = np.maximum(light - 175, 0)
-    light -= highlights * highlights / (80 + highlights)
-    if look.crowd is not Crowd.NONE:
-        people = audience(
-            look.crowd,
-            int(motion.flow * 4) % 24,
-            round(2 * motion.bounce * power),
-        )
-        reflected = people * (0.8 + 0.0048 * light.clip(0, 160))
-        light = np.where(people > 0, 256 + reflected, light)
-
-    rgb = np.take(_palette(look.palette), light.astype(np.intp), axis=0, mode="clip")
-    if look.palette is Palette.SPECTRUM:
-        angle = (X * 0.063 + Y * 0.026 + motion.flow * 0.82)[..., None]
-        rainbow = 0.54 + 0.46 * np.cos(angle + np.array([0, 2.094, 4.189], np.float32))
-        rgb = rainbow * rgb.max(axis=2, keepdims=True)
-
+    rgb = _scene(motion, rave, rig, power)
     level = (
         motion.kick * 0.86
         + motion.bounce * 0.34

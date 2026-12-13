@@ -356,6 +356,65 @@ def test_silhouettes_and_backlight(look: Look) -> None:
     assert muted[:, :, :3].max() <= 87
 
 
+def test_festival_controls(visualiser: AudioVisualiser) -> None:
+    """Recall outdoor shows and recombine the stage with the indoor lighting.
+
+    Args:
+        visualiser: Mixer receiving the discovered MQTT commands.
+    """
+    settings = visualiser.settings
+    motion = AudioMotion(kick=1, bass=0.8, lift=0.5)
+    settings["rave_preset"].on_message("golden_hour")
+    sunset = render_rave(motion, visualiser._rave)
+    assert sunset[23, 10, 0] > 240
+    assert sunset[23, 10, 1] > 220
+
+    motion.flow += 0.75
+    windy = render_rave(motion, visualiser._rave)
+    assert np.any(windy[9:18, :11] != sunset[9:18, :11])
+
+    settings["rave_preset"].on_message("after_dark")
+    night = render_rave(motion, visualiser._rave)
+    assert night[23, 10, 2] > night[23, 10, 0]
+    assert visualiser.rave_stage is Stage.PYRAMID
+
+    settings["rave_venue"].on_message("warehouse")
+    indoors = render_rave(motion, visualiser._rave)
+    assert visualiser.rave_preset is Preset.CUSTOM
+    np.testing.assert_array_equal(indoors[26:31, 26:37], night[26:31, 26:37])
+    assert np.any(indoors[:15] != night[:15])
+
+
+def test_after_dark_fireworks() -> None:
+    """Launch on a strong kick, let the sparks fall and respect the cooldown."""
+    desk = Rave(PRESETS[Preset.AFTER_DARK])
+    plain = Rave(desk.look)
+    motion = AudioMotion(elapsed=3, kick=0.4, bass=0.6)
+    desk.advance(motion, 0.01, kick=True, shuffle=ShuffleMode.OFF, track=None)
+    np.testing.assert_array_equal(render_rave(motion, desk), render_rave(motion, plain))
+
+    motion.elapsed = 4
+    motion.kick = 1
+    desk.advance(motion, 0.01, kick=True, shuffle=ShuffleMode.OFF, track=None)
+    motion.elapsed += 0.3
+    burst = render_rave(motion, desk)
+    sky = render_rave(motion, plain)
+    assert np.count_nonzero(burst[:20] != sky[:20]) > 100
+    np.testing.assert_array_equal(burst[26:], sky[26:])
+
+    motion.elapsed += 0.4
+    assert np.any(render_rave(motion, desk)[:20] != burst[:20])
+
+    motion.elapsed = 6
+    desk.advance(motion, 0.01, kick=True, shuffle=ShuffleMode.OFF, track=None)
+    np.testing.assert_array_equal(render_rave(motion, desk), sky)
+
+    motion.elapsed = 13
+    desk.advance(motion, 0.01, kick=True, shuffle=ShuffleMode.OFF, track=None)
+    motion.elapsed += 0.3
+    np.testing.assert_array_equal(render_rave(motion, desk), burst)
+
+
 def test_wall_separates_low_and_high_notes() -> None:
     """Move a lit column across the stage by changing only the input frequency."""
     rave = Rave(PRESETS[Preset.SUB_ZERO], minimum=100)

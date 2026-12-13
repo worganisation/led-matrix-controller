@@ -40,6 +40,7 @@ class Stage(StrEnum):
     LED_WALL = auto()
     GIANT_EYE = auto()
     DJ_BOOTH = auto()
+    PYRAMID = auto()
 
 
 class Lighting(StrEnum):
@@ -63,6 +64,8 @@ class Palette(StrEnum):
     ACID_GREEN = auto()
     MONOCHROME = auto()
     SPECTRUM = auto()
+    SUNSET = auto()
+    MIDNIGHT = auto()
 
 
 class Preset(StrEnum):
@@ -75,6 +78,8 @@ class Preset(StrEnum):
     ALIEN_TRANSMISSION = auto()
     BERLIN_UNDERGROUND = auto()
     HEADLINER = auto()
+    GOLDEN_HOUR = auto()
+    AFTER_DARK = auto()
     RANDOM = auto()
     CUSTOM = auto()
 
@@ -111,6 +116,18 @@ class Look(NamedTuple):
     stage: Stage
     lighting: Lighting
     palette: Palette
+
+    @property
+    def festival_sky(self) -> bool:
+        """Identify the open-air skies that frame the festival stages.
+
+        Returns:
+            Whether the venue and colour scheme provide a painted skyline.
+        """
+        return self.venue is Venue.OUTDOOR_FESTIVAL and self.palette in {
+            Palette.SUNSET,
+            Palette.MIDNIGHT,
+        }
 
     @property
     def preset(self) -> Preset:
@@ -177,6 +194,20 @@ PRESETS: Final = {
         Lighting.AUTO,
         Palette.SPECTRUM,
     ),
+    Preset.GOLDEN_HOUR: Look(
+        Venue.OUTDOOR_FESTIVAL,
+        Crowd.HANDS_UP,
+        Stage.PYRAMID,
+        Lighting.EUPHORIC,
+        Palette.SUNSET,
+    ),
+    Preset.AFTER_DARK: Look(
+        Venue.OUTDOOR_FESTIVAL,
+        Crowd.ON_SHOULDERS,
+        Stage.PYRAMID,
+        Lighting.LASER_TUNNEL,
+        Palette.MIDNIGHT,
+    ),
 }
 
 
@@ -202,6 +233,8 @@ _SHUFFLE_SECONDS: Final = 180
 _LOW: Final = 0.16
 _HIGH: Final = 0.41
 _PEAK: Final = 0.64
+_FIREWORK_KICK: Final = 0.78
+_FIREWORK_INTERVAL: Final = 8
 
 
 @dataclass(slots=True)
@@ -216,6 +249,7 @@ class Rave:
     keep_auto_lighting: bool = False
     energy: float = 0
     automatic: Lighting = Lighting.HYPNOTIC
+    firework_at: float = -_FIREWORK_INTERVAL
 
     def reset_shuffle(self, track: str | None) -> None:
         """Start from the user's lighting choice and cancel any pending change.
@@ -292,14 +326,30 @@ class Rave:
             else:
                 self.automatic = Lighting.INDUSTRIAL
 
-        if not self._shuffle_due(shuffle, track, dt) or not kick:
+        due = self._shuffle_due(shuffle, track, dt)
+        if not kick:
             return None
 
-        self.played = 0
-        self.last_track = track
-        current = self.look.preset
-        look = choice([look for key, look in PRESETS.items() if key != current])
-        if self.keep_auto_lighting:
-            return look._replace(lighting=Lighting.AUTO)
+        next_show = None
+        if due:
+            self.played = 0
+            self.last_track = track
+            current = self.look.preset
+            next_show = choice([look for key, look in PRESETS.items() if key != current])
+            if self.keep_auto_lighting:
+                next_show = next_show._replace(lighting=Lighting.AUTO)
 
-        return look
+        show = next_show or self.look
+        drop = motion.kick >= _FIREWORK_KICK and (
+            self.energy < _HIGH or motion.beat % 16 == 1
+        )
+        if (
+            show.festival_sky
+            and show.palette is Palette.MIDNIGHT
+            and self.intensity
+            and drop
+            and motion.elapsed - self.firework_at >= _FIREWORK_INTERVAL
+        ):
+            self.firework_at = motion.elapsed
+
+        return next_show
