@@ -610,7 +610,14 @@ class Matrix:
             self._queue_content_message(payload)
 
     def _queue_content_message(self, payload: ContentPayload) -> None:
-        """Apply a content request while holding the scheduler lock."""
+        """Apply a content request while holding the scheduler lock.
+
+        Args:
+            payload: Display request or cancellation.
+
+        Raises:
+            ValueError: If the supplied priority is not finite.
+        """
         target_content = self._content[payload["id"]]
         priority = payload["priority"]
         if priority is not None and not isfinite(priority):
@@ -633,6 +640,16 @@ class Matrix:
 
         if target_content.stop_reason in {StopType.CANCEL, StopType.EXPIRED}:
             target_content.stop_reason = None
+            if isinstance(self.current_content, Combination) and any(
+                child is target_content for child in self.current_content.content
+            ):
+                # A draining iterator cannot service a fresh request.
+                if self.current_content.active:
+                    self.current_content.stop(StopType.TRANSFORM_REQUIRED)
+                else:
+                    self._content_queue.add(target_content, parameters)
+
+                return
 
         # If they're both dynamic, they could be combined
         if isinstance(target_content, DynamicContent) and self.current_content:
@@ -695,6 +712,38 @@ class Matrix:
         if priority < self.current_content.priority:
             self.current_content.stop(StopType.PRIORITY, reset_priority=False)
 
+    def _finish_child(self, combination: Combination, child: DynamicContent) -> None:
+        """Serialize child retirement with display requests.
+
+        Args:
+            combination: Group whose iterator is rendering.
+            child: Layer that finished drawing.
+        """
+        with self._content_lock:
+            if not combination.active:
+                return
+
+            # Editing another layer can detach and re-add this child between frames.
+            if not child.active and _is_requested(child):
+                combination.stop(StopType.TRANSFORM_REQUIRED)
+                return
+
+            combination.remove_child(child)
+            if combination.active:
+                self._reconsider_combination(combination)
+
+    def _reconsider_combination(self, combination: Combination) -> None:
+        """Give waiting content precedence over lower-priority survivors.
+
+        Args:
+            combination: Displayed group including any draining children.
+        """
+        combination.priority = min(
+            (child.priority for child in combination.content if _is_requested(child)),
+            default=const.MAX_PRIORITY,
+        )
+        self._interrupt_for_queued_content()
+
     def _remove_content(self, target_content: ContentBase[Any]) -> None:
         """Cancel active or queued content, including a suspended round.
 
@@ -731,6 +780,7 @@ class Matrix:
             child is target_content for child in self.current_content.content
         ):
             target_content.stop(StopType.CANCEL)
+            self._reconsider_combination(self.current_content)
             LOGGER.info(
                 "Removed content with ID `%s` from combination",
                 target_content.id,
@@ -837,6 +887,8 @@ class Matrix:
             c.validate_setup()
 
             self._content[c.id] = c
+            if isinstance(c, Combination):
+                c.on_child_finished = self._finish_child
 
             setting: Setting[Any]
             for setting in getattr(c, "settings", {}).values():

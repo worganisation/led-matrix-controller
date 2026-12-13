@@ -92,6 +92,7 @@ def test_combination_keeps_survivor_generators() -> None:
     children[0].active = False
     combination = Mock(
         spec=Combination,
+        on_child_finished=Combination.remove_child,
         active=True,
         content=tuple(children),
         multiple_opaque=True,

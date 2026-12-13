@@ -424,6 +424,7 @@ def test_width_changes_on_display_frame(game: Snake, width: int) -> None:
     next(frames)
     game.settings["width_pixels"].matrix = Mock()
     game.settings["width_pixels"].on_message(width)
+    game.settings["width_pixels"].on_message(raw_payload=True)
     next(frames)
     assert game.shape == (52 // width, 60 // width)
     assert game.durations.shape == game.pixels.shape

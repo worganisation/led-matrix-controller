@@ -114,7 +114,6 @@ class Snake(Automaton):
         int,
         ParameterSetting(
             minimum=MIN_WIDTH,
-            validator=lambda size: not isinstance(size, bool),
             maximum=6,
             icon="mdi:relative-scale",
             unit_of_measurement="px",
@@ -140,7 +139,6 @@ class Snake(Automaton):
         FrequencySetting(
             minimum=1,
             maximum=1000,
-            validator=lambda ticks: not isinstance(ticks, bool),
             icon="mdi:speedometer",
             unit_of_measurement="ticks",
         ),
@@ -150,7 +148,6 @@ class Snake(Automaton):
         FrequencySetting(
             minimum=1,
             maximum=10000,
-            validator=lambda ticks: not isinstance(ticks, bool),
             icon="mdi:food-apple",
             unit_of_measurement="ticks",
         ),
