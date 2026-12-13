@@ -119,6 +119,15 @@ class AudioMotion:
     _last_beat: float = -1
 
     @property
+    def beat_age(self) -> float:
+        """Measure time since the last detected kick on the playback clock.
+
+        Returns:
+            Elapsed seconds, excluding time paused for other content.
+        """
+        return self.elapsed - self._last_beat
+
+    @property
     def bounce(self) -> float:
         """The delayed push of a bass attack.
 
@@ -146,7 +155,7 @@ class AudioMotion:
         """
         bass = _level(audio, bin_hz, 40, 180, 0.85)
         onset = max(0.0, bass - self.bass - 0.08)
-        if onset > _MIN_ATTACK and self.elapsed - self._last_beat >= _MIN_BEAT_INTERVAL:
+        if onset > _MIN_ATTACK and self.beat_age >= _MIN_BEAT_INTERVAL:
             self.beat += 1
             self._last_beat = self.elapsed
 
