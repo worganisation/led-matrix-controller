@@ -1,4 +1,4 @@
-"""Check the Kaiju Clash skyline against isolated frequency bands and silence."""
+"""Check the Godzilla vs Kong skyline against isolated frequency bands and silence."""
 
 from __future__ import annotations
 

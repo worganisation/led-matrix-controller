@@ -17,6 +17,7 @@ from content.setting import (
 )
 from main import get_library
 from paho.mqtt.client import MQTTMessage
+from utils.helpers import AudioStyle
 from utils.mqtt import MqttClient
 from utils.mqtt_discovery import discovery_config, register_discovery
 
@@ -161,7 +162,7 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
         "Neon Drive",
         "London Drive",
         "Prism Bloom",
-        "Kaiju Clash",
+        "Godzilla vs Kong",
         "Rave",
     ]
     switch = configs["mtrxpi_sorter_randomize_algorithm"]
@@ -175,7 +176,7 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
 
 
 def test_audio_style_commands_round_trip(mqtt_client: MqttClient) -> None:
-    """Apply the discovered choices through the MQTT callback and report each state.
+    """Replay retained audio commands and verify the reported MQTT values.
 
     Args:
         mqtt_client: Controller connected to a mocked broker.
@@ -196,8 +197,8 @@ def test_audio_style_commands_round_trip(mqtt_client: MqttClient) -> None:
 
     message = MQTTMessage(topic=config["command_topic"].encode())
     message.retain = True
-    for label in reversed(config["options"]):
-        command = label.lower().replace(" ", "_")
+    for style in reversed(AudioStyle):
+        command = style.value
         message.payload = dumps(command).encode()
         callback(paho, None, message)
         assert visualiser.style.value == command

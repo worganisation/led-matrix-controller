@@ -76,7 +76,7 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | Neon Drive | `"neon_drive"` | A sports car bounces and flares its exhaust on a neon highway. |
 | London Drive | `"london_drive"` | A grey 2016 BMW 1 Series passes red double-deckers on wet London streets. Each kick bounces the suspension and flares both exhaust tips on the left. Bass brightens the reflections, mids speed up the traffic and treble sparkles on the London Eye. |
 | Prism Bloom | `"prism_bloom"` | Rotating petals expand with the bass and shimmer with the treble. |
-| Kaiju Clash | `"kaiju_clash"` | A volcanic ape and a sea dragon trade punches and stomps. The ten towers light up from bass on the left to treble on the right, with one window holding each peak. Sustained bass charges the dragon’s breath, mids open their jaws and treble scatters sparks. |
+| Godzilla vs Kong | `"kaiju_clash"` | Kong punches and Godzilla stomps on alternating kicks. The ten towers light up from bass on the left to treble on the right, with one window holding each peak. Sustained bass charges Godzilla’s breath, mids open their jaws and treble scatters sparks. |
 | Rave | `"rave"` | Backlights pick out a crowd on each kick. Bass fills the haze, mids move the beams and treble catches the fixtures. |
 
 The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.

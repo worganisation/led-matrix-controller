@@ -10,6 +10,8 @@ from content.current_print import COLOUR_TOPIC, CurrentPrint
 from content.setting import TransitionableSettingMixin
 from print_preview.protocol import IMAGE_TOPIC
 
+from .helpers import AudioStyle
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
 
@@ -24,7 +26,14 @@ def _title(value: str) -> str:
 
 
 def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | None:
-    """Describe a supported setting using its existing MQTT and entity identities."""
+    """Describe a supported setting using its existing MQTT and entity identities.
+
+    Args:
+        setting: Controller setting to advertise.
+
+    Returns:
+        Discovery topic and configuration for controls managed by the controller.
+    """
     payload: dict[str, object] = {}
 
     if setting.type_ in {int, float}:
@@ -40,6 +49,16 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
             mode=setting.display_mode,
             step=1 if setting.type_ is int else max(0.001, transition_rate),
             unit_of_measurement=setting.unit_of_measurement or " ",
+        )
+    elif setting.type_ is AudioStyle:
+        domain = "select"
+        labels = {style.value: _title(style) for style in AudioStyle}
+        labels[AudioStyle.KAIJU_CLASH.value] = "Godzilla vs Kong"
+        commands = {label: command for command, label in labels.items()}
+        payload.update(
+            options=list(labels.values()),
+            command_template="{{ " + dumps(commands) + "[value] | tojson }}",
+            value_template="{{ " + dumps(labels) + "[value_json] }}",
         )
     elif issubclass(setting.type_, StrEnum):
         domain = "select"
