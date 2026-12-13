@@ -168,12 +168,19 @@ class MqttClient(metaclass=Singleton):
             qos: Requested subscription quality of service.
         """
 
-        def _cb(_: mqtt.Client, __: Any, msg: mqtt.MQTTMessage) -> None:
+        def _cb(_: mqtt.Client, __: object, msg: mqtt.MQTTMessage) -> None:
+            """Decode messages without logging signed URLs in their payloads.
+
+            Args:
+                _: MQTT client receiving the message.
+                __: Unused client data.
+                msg: Incoming JSON message.
+            """
             LOGGER.debug(
-                "Received%s message on topic %s with payload %r",
+                "Received%s message on topic %s (%d bytes)",
                 " retained" if msg.retain else "",
                 topic,
-                msg.payload,
+                len(msg.payload),
             )
 
             try:
@@ -183,7 +190,7 @@ class MqttClient(metaclass=Singleton):
                     LOGGER.debug("Message received to clear topic %s", msg.topic)
                     return
 
-                LOGGER.exception("Failed to decode payload: %r", msg.payload)
+                LOGGER.exception("Failed to decode JSON on %s", msg.topic)
                 return
 
             callback(payload)

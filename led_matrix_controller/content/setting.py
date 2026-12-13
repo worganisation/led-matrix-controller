@@ -164,8 +164,16 @@ class Setting(Generic[S]):
         return coerced
 
     def _set_value_from_payload(self, payload: S) -> None:
-        """Set the value of the setting from the payload."""
-        LOGGER.info("Set `%s` value to %s", self.slug, str(payload)[:100])
+        """Apply a setting without logging potentially signed metadata values.
+
+        Args:
+            payload: Validated value from the broker.
+        """
+        if isinstance(payload, dict):
+            LOGGER.info("Set `%s` fields: %s", self.slug, list(payload))
+        else:
+            LOGGER.info("Set `%s` value to %s", self.slug, str(payload)[:100])
+
         self.value = payload
 
         self.matrix.publish_attributes()
@@ -246,7 +254,7 @@ class Setting(Generic[S]):
             )
         else:
             # Exact same message retrieved
-            LOGGER.debug("Value unchanged: %r", payload)
+            LOGGER.debug("Value unchanged for `%s`", self.slug)
 
         self.publish_state()
 
