@@ -452,7 +452,7 @@ def test_scene_responds_to_kick(processor_module: ModuleType, style: AudioStyle)
     assert np.count_nonzero(np.any(active != idle, axis=-1)) > 50
 
 
-def test_kaiju_breath_crosses_the_skyline_on_sustained_bass(
+def test_godzilla_breath_crosses_the_skyline_on_sustained_bass(
     processor_module: ModuleType,
 ) -> None:
     """Check that a held bass note lights the space between the monsters, then fades.
@@ -460,7 +460,7 @@ def test_kaiju_breath_crosses_the_skyline_on_sustained_bass(
     Args:
         processor_module: Capture pipeline with disconnected hardware and MQTT.
     """
-    style = AudioStyle.KAIJU_CLASH
+    style = AudioStyle.GODZILLA_VS_KONG
     processor = processor_module.AudioProcessor()
     processor._configure_fft(style, 441, 44100)
     motion = AudioMotion()

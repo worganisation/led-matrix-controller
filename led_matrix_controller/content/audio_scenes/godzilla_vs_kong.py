@@ -1,4 +1,4 @@
-"""A lava-maned ape and a blue-spined sea dragon face off above the city."""
+"""Godzilla and Kong face off above a music-reactive city skyline."""
 
 from __future__ import annotations
 
@@ -251,7 +251,7 @@ def _skyline(draw: ImageDraw.ImageDraw, motion: AudioMotion) -> None:
                 draw.line((col, row, col + 1, row), colour)
 
 
-def kaiju_clash(motion: AudioMotion) -> Image.Image:
+def godzilla_vs_kong(motion: AudioMotion) -> Image.Image:
     """Stage a duel over an equaliser skyline with high-frequency sparks.
 
     Args:

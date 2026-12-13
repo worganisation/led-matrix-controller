@@ -15,7 +15,7 @@ from .dancers import (
     dancing_skeleton,
 )
 from .encounters import alien_abduction, disco_toast
-from .kaiju import kaiju_clash
+from .godzilla_vs_kong import godzilla_vs_kong
 from .london import london_drive
 from .rave import render_rave
 from .visions import neon_drive, prism_bloom, the_watcher
@@ -35,7 +35,7 @@ _SCENES = {
     AudioStyle.NEON_DRIVE: neon_drive,
     AudioStyle.LONDON_DRIVE: london_drive,
     AudioStyle.PRISM_BLOOM: prism_bloom,
-    AudioStyle.KAIJU_CLASH: kaiju_clash,
+    AudioStyle.GODZILLA_VS_KONG: godzilla_vs_kong,
 }
 
 

@@ -131,7 +131,7 @@ class AudioStyle(StrEnum):
     NEON_DRIVE = auto()
     LONDON_DRIVE = auto()
     PRISM_BLOOM = auto()
-    KAIJU_CLASH = auto()
+    GODZILLA_VS_KONG = auto()
     RAVE = auto()
 
     @property
