@@ -23,7 +23,7 @@ from typing import (
 )
 
 import numpy as np
-from content import Combination
+from content import Clock, Combination
 from content.base import (
     ContentBase,
     GridView,
@@ -860,7 +860,7 @@ class Matrix:
                     )
 
     def set_image_swap_canvas(self) -> None:
-        """Set the image and swap the canvas."""
+        """Upload the composed frame and apply any visible clock override."""
         with frame_trace(
             self._sample_tracer(),
             "dynamic",
@@ -877,17 +877,82 @@ class Matrix:
                 x : x + self.current_content.width,  # type: ignore[union-attr]
             ] = content_array
 
-            image = Image.fromarray(self.array, "RGBA").convert("RGB")
+            content = self.current_content
+            if isinstance(content, Clock) and content.independent_brightness:
+                override = content.brightness, content.pixels != 0
+            elif isinstance(content, Combination):
+                override = content.clock_override
+            else:
+                override = None
 
-            if span is not None:
-                span.add_event("image.prepared")
+            if override is None or not self.brightness:
+                self._upload_frame(span)
+                self.swap_canvas(self.canvas, span=span)
+                return
 
-            self.canvas.SetImage(image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
+            level, mask = override
+            with self._content_lock:
+                self._draw_clock(span, level, mask, x, y)
 
-            if span is not None:
-                span.add_event("canvas.uploaded")
+    def _upload_frame(self, span: Span | None) -> None:
+        """Send the prepared RGB image to the back buffer.
 
-            self.swap_canvas(self.canvas, span=span)
+        Args:
+            span: Active frame trace, if sampled.
+        """
+        image = Image.fromarray(self.array, "RGBA").convert("RGB")
+        if span is not None:
+            span.add_event("image.prepared")
+
+        self.canvas.SetImage(image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
+        if span is not None:
+            span.add_event("canvas.uploaded")
+
+    def _draw_clock(
+        self,
+        span: Span | None,
+        level: int,
+        mask: NDArray[np.bool_],
+        x: int,
+        y: int,
+    ) -> None:
+        """Apply absolute brightness only to visible clock strokes and swap.
+
+        Args:
+            span: Active frame trace, if sampled.
+            level: Clock brightness percentage.
+            mask: Visible glyph pixels relative to the rendered content.
+            x: Content's horizontal offset.
+            y: Content's vertical offset.
+        """
+        rows, cols = mask.nonzero()
+        rows += y
+        cols += x
+
+        if mtrx.EMULATED:
+            # The emulator applies one brightness multiplier at swap time.
+            rgb = self.array[:, :, :3]
+            rgb[:] = rgb * (self.brightness / 100)
+            self.array[rows, cols, :3] = round(255 * level / 100)
+            self._upload_frame(span)
+            self.canvas.brightness = 100
+            try:
+                self.swap_canvas(self.canvas, span=span)
+            finally:
+                self.canvas.brightness = self.brightness
+
+            return
+
+        # The Pi encodes brightness into each pixel when writing the back buffer.
+        self._upload_frame(span)
+        self.canvas.brightness = level
+        try:
+            for col, row in zip(cols.tolist(), rows.tolist(), strict=True):
+                self.canvas.SetPixel(col, row, 255, 255, 255)
+        finally:
+            self.canvas.brightness = self.brightness
+
+        self.swap_canvas(self.canvas, span=span)
 
     def _sample_tracer(self) -> Tracer | None:
         """Select at most one active frame per thirty seconds.
@@ -982,8 +1047,9 @@ class Matrix:
         Args:
             value: The matrix brightness as a percentage.
         """
-        self._brightness = value
-        self.matrix.brightness = value
+        with self._content_lock:
+            self._brightness = value
+            self.matrix.brightness = value
 
         LOGGER.debug("Set brightness to %s (%i)", value, self.tick)
 
