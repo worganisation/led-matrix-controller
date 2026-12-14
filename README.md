@@ -45,7 +45,7 @@ All content has the following parameters:
 
 ### Clock
 
-Literally just a clock.
+The clock follows panel brightness by default. Enable `switch.mtrxpi_clock_independent_brightness` and set `number.mtrxpi_clock_brightness` to keep the white digits and separators at a fixed brightness. For example, a 60% clock stays at 60% over a 20% background. Foreground layers covering the clock keep their own brightness.
 
 | ![Clock](./readme/clock.gif) |
 |-----------------------------|
@@ -55,6 +55,8 @@ Literally just a clock.
 
 | Name | Description |
 |------|-------------|
+| `independent_brightness` | Use the clock brightness instead of the panel setting (default off) |
+| `brightness` | Clock brightness from 1 to 100% (default 50%) |
 | `scale` | Scale of the clock, can only be 1 or 2 |
 | `x_pos` | X position of the content |
 | `y_pos` | Y position of the content |
