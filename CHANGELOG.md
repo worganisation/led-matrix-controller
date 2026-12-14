@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.17.0 (2026-12-14)
+
+### Features
+
+- Choose the Rave shuffle source and maximum wait for a kick
+  ([#598](https://github.com/worganisation/led-matrix-controller/pull/598),
+  [`54c013c`](https://github.com/worganisation/led-matrix-controller/commit/54c013c13d84861731858a86674d8c46b70be047))
+
+
 ## v1.16.0 (2026-12-14)
 
 ### Bug Fixes
