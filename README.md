@@ -47,6 +47,8 @@ All content has the following parameters:
 
 ### Clock
 
+Choose **Layout** in Clock settings (`select.mtrxpi_clock_layout`). **Auto** uses the compact clock while Rave or Godzilla vs Kong is visible behind it and centres the large clock everywhere else. Switching scenes moves the clock on the next frame. **Compact** keeps the clock at X 18, Y 1 at scale 1. **Centred** keeps it at X 5, Y 27 at scale 2 on the 64×64 panel. **Custom** uses the saved X, Y and scale controls. Switching layouts preserves these values.
+
 The clock follows panel brightness by default. Enable `switch.mtrxpi_clock_independent_brightness` and set `number.mtrxpi_clock_brightness` to keep the white digits and separators at a fixed brightness. For example, a 60% clock stays at 60% over a 20% background. Foreground layers covering the clock keep their own brightness.
 
 | ![Clock](./readme/clock.gif) |
@@ -59,7 +61,8 @@ The clock follows panel brightness by default. Enable `switch.mtrxpi_clock_indep
 |------|-------------|
 | `independent_brightness` | Use the clock brightness instead of the panel setting (default off) |
 | `brightness` | Clock brightness from 1 to 100% (default 50%) |
-| `scale` | Scale of the clock, can only be 1 or 2 |
+| `layout` | `"auto"` (default), `"compact"`, `"centred"` or `"custom"` on `/mtrxpi/clock/parameter/layout` |
+| `scale` | Custom clock scale, either 1 or 2 |
 | `x_pos` | X position of the content |
 | `y_pos` | Y position of the content |
 

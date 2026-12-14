@@ -14,6 +14,7 @@ from numpy.typing import (
 )
 from wg_utilities.loggers import get_streaming_logger
 
+from .audio_visualiser import AudioVisualiser
 from .base import StopType
 from .clock import Clock
 from .dynamic_content import DynamicContent
@@ -112,6 +113,15 @@ class Combination(DynamicContent):
 
         return content_chains
 
+    def _set_clock_background(self) -> None:
+        """Pass the audio style behind the clock to its next frame in layer order."""
+        style = None
+        for layer in self.content:
+            if isinstance(layer, AudioVisualiser):
+                style = layer.style
+            elif isinstance(layer, Clock):
+                layer.background_style = style
+
     def refresh_content(self) -> Generator[None, None, None]:
         """Composite each frame in layer order.
 
@@ -129,6 +139,7 @@ class Combination(DynamicContent):
                     self.pixels.fill(0)
 
                 self.clock_override = None
+                self._set_clock_background()
                 for content in self.content:
                     if content.id not in content_chains:
                         if content.stop_reason not in {StopType.CANCEL, StopType.EXPIRED}:
