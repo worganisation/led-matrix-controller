@@ -127,7 +127,8 @@ class Mycelium(AmbientAutomaton):
         if self.fade:
             background = self.pixels != Tissue.VEIN.state
             image[background, :3] = np.multiply(
-                image[background, :3], 1 - self.fade / FADE,
+                image[background, :3],
+                1 - self.fade / FADE,
             )
 
         image[self.front] = self.colormap[Tissue.TIP.state]

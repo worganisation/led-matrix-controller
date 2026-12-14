@@ -166,7 +166,9 @@ def test_colony_traffic_and_feedback() -> None:
     length = rows.shape[1]
     for tick in range(2 * length):
         expected = np.arange(
-            tick % DEPARTURE_INTERVAL, min(tick + 1, length), DEPARTURE_INTERVAL,
+            tick % DEPARTURE_INTERVAL,
+            min(tick + 1, length),
+            DEPARTURE_INTERVAL,
         )
         present = np.nonzero(colony.cells[colony.lanes])[1]
         np.testing.assert_array_equal(np.sort(present), expected)
