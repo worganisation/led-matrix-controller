@@ -10,7 +10,7 @@ import numpy as np
 from .crowd import audience
 from .festival import paint_festival
 from .hall import X, Y, hall_for, illuminate
-from .looks import Crowd, Lighting, Palette, Stage
+from .looks import Lighting, Palette, Stage
 
 if TYPE_CHECKING:
     from content.audio_motion import AudioMotion
@@ -93,16 +93,15 @@ def _scene(
     if look.stage is Stage.PYRAMID or look.festival_sky:
         paint_festival(rgb, colours, rave, motion, rig)
 
-    if look.crowd is not Crowd.NONE:
-        people = audience(
-            look.crowd,
-            int(motion.flow * 4) % 24,
-            round(2 * motion.bounce * power),
-        )
-        mask = people > 0
-        reflected = people[mask] * (0.8 + 0.0048 * light[mask].clip(0, 160))
-        indices = (_CROWD_OFFSET + reflected).astype(np.intp)
-        rgb[mask] = np.take(colours, indices, axis=0, mode="clip")
+    people = audience(
+        look.crowd,
+        int(motion.flow * 4) % 24,
+        round(2 * motion.bounce * power),
+    )
+    mask = people > 0
+    reflected = people[mask] * (0.8 + 0.0048 * light[mask].clip(0, 160))
+    indices = (_CROWD_OFFSET + reflected).astype(np.intp)
+    rgb[mask] = np.take(colours, indices, axis=0, mode="clip")
 
     if look.palette is Palette.SPECTRUM:
         angle = (X * 0.063 + Y * 0.026 + motion.flow * 0.82)[..., None]

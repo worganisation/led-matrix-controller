@@ -118,10 +118,16 @@ Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mt
 | Prism | Warehouse | Packed | Pyramid | Industrial | Spectrum |
 | Midnight Mass | Cathedral | Hands Up | LED Wall | Euphoric | Ultraviolet |
 | Stargazer | Outdoor Festival | Packed | Giant Eye | Hypnotic | Midnight |
+| One Love | Press Halls | Heart Hands | Monolith | Euphoric | Inferno |
+| Open Air | Outdoor Festival | Festival Flags | Monolith | Hypnotic | Midnight |
+| Stage Dive | Press Halls | Crowd Surfer | Monolith | Industrial | Amber |
+| Afterglow | The Void | Glow Sticks | Eclipse | Industrial | Acid Green |
 
 The Pyramid stage works in any venue. In Outdoor Festival, the Sunset and Midnight palettes add a skyline, distant tents and flags that move with the music. Golden Hour puts the sun behind the hills. After Dark sweeps cyan and violet beams overhead. A strong kick after a quieter passage or at the start of a 16-beat phrase can launch fireworks, with at least eight seconds between displays.
 
-The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. Choose **None** for an empty floor. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
+The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
+
+Every show has a crowd, including random mixes and all shuffle modes. Choose **Sparse** for the clearest view of the stage. A saved MQTT crowd value of `"none"` loads as **Sparse**.
 
 - **Auto** lighting follows the music's energy within the current show. It reassesses the rig on every fourth detected kick and returns to Hypnotic in quiet passages.
 - **Shuffle mode** (`select.mtrxpi_audio_visualiser_rave_shuffle`) sets the cue for a change. Choosing a preset or editing a part cancels a pending change. Selecting Auto lighting keeps it active across shuffles.

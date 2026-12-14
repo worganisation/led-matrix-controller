@@ -138,7 +138,7 @@ class AudioVisualiser(DynamicContent):
     ] = PRINTWORKS.venue
     rave_crowd: Annotated[
         Crowd,
-        _RaveControl(icon="mdi:account-group"),
+        _RaveControl(icon="mdi:account-group", strict=False),
     ] = PRINTWORKS.crowd
     rave_stage: Annotated[
         Stage,
