@@ -35,8 +35,6 @@ if TYPE_CHECKING:
 
     from PIL import Image
 
-_BY_VALUE: dict[int, StateBase] = {}
-
 GridView = NDArray[np.int_]
 
 
@@ -52,22 +50,41 @@ class StateBase(Enum):
         char: str,
         color: tuple[int, int, int, int] = (0, 0, 0, 0),
     ) -> None:
+        """Describe a cell within its simulation's state enum.
+
+        Args:
+            value: Numeric state on the grid.
+            char: Text representation of the cell.
+            color: Red, green, blue and alpha channels.
+        """
         self._value_ = value
         self.state = value  # This is only really for type checkers, _value_ is the same but has a different type
         self.char = char
         self.color = color
-
-        _BY_VALUE[value] = self
 
     @classmethod
     def colormap(cls) -> GridView:
         """Return the color map of the states."""
         return np.array([state.color for state in cls], dtype=np.uint8)
 
-    @staticmethod
-    def by_value(value: int | np.int_) -> StateBase:
-        """Return the state by its value."""
-        return _BY_VALUE[int(value)]
+    @classmethod
+    def by_value(cls, value: int | np.int_) -> StateBase:
+        """Look up a cell in this simulation.
+
+        Args:
+            value: Numeric state on the grid.
+
+        Returns:
+            The corresponding member of this state enum.
+
+        Raises:
+            KeyError: If the simulation has no such state.
+        """
+        for member in cls:
+            if member.state == value:
+                return member
+
+        raise KeyError(int(value))
 
     def __hash__(self) -> int:
         """Return the hash of the value of the state."""

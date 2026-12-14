@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import (
+    Callable,  # ruff: ignore[typing-only-standard-library-import] — DynamicContent resolves dataclass hints at runtime.
+)
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -46,6 +49,13 @@ class Combination(DynamicContent):
         compare=False,
     )
 
+    on_child_finished: Callable[[Combination, DynamicContent], None] | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
     multiple_opaque: bool = False
     """Whether there are multiple opaque content models.
 
@@ -77,10 +87,22 @@ class Combination(DynamicContent):
         *,
         force_active: bool = False,
     ) -> dict[str, Generator[None, None, None]]:
-        """Get the content chains."""
+        """Build iterators without reviving withdrawn layers.
+
+        Args:
+            force_active: Start all requested children on group activation.
+
+        Returns:
+            Child iterators keyed by display ID.
+        """
         content_chains = {}
         for content in self.content:
-            content.active = force_active or content.active
+            if force_active and content.stop_reason not in {
+                StopType.CANCEL,
+                StopType.EXPIRED,
+            }:
+                content.active = True
+
             if content.active:
                 content.stop_reason = None
 
@@ -95,9 +117,6 @@ class Combination(DynamicContent):
 
         Yields:
             A display tick with the visible clock strokes tracked for this frame.
-
-        Raises:
-            RuntimeError: An active child unexpectedly stops producing frames.
         """
         content_chains = self.get_content_chains(force_active=True)
 
@@ -112,23 +131,20 @@ class Combination(DynamicContent):
                 self.clock_override = None
                 for content in self.content:
                     if content.id not in content_chains:
-                        content.active = True
-                        content.stop_reason = None
+                        if content.stop_reason not in {StopType.CANCEL, StopType.EXPIRED}:
+                            content.active = True
+                            content.stop_reason = None
+
                         content_chains[content.id] = content.chain_generators()
 
                     try:
                         next(content_chains[content.id])
                     except StopIteration:
-                        if content.active:
-                            raise RuntimeError(
-                                f"Content {content.id} stopped unexpectedly",
-                            ) from None
+                        if self.on_child_finished is None:
+                            self.remove_child(content)
+                        else:
+                            self.on_child_finished(self, content)
 
-                        self.update_setting(
-                            "content",
-                            tuple(c for c in self.content if c is not content),
-                            invoke_callback=True,
-                        )
                         del content_chains[content.id]
                         break
 
@@ -138,6 +154,24 @@ class Combination(DynamicContent):
         finally:
             for chain in content_chains.values():
                 chain.close()
+
+    def remove_child(self, child: DynamicContent) -> None:
+        """Retire a completed layer without restarting the other iterators.
+
+        Args:
+            child: Layer whose generator ended.
+
+        Raises:
+            RuntimeError: If the layer stopped while still active.
+        """
+        if child.active:
+            raise RuntimeError(f"Content {child.id} stopped unexpectedly")
+
+        self.update_setting(
+            "content",
+            tuple(c for c in self.content if c is not child),
+            invoke_callback=True,
+        )
 
     def _composite(self, content: DynamicContent) -> None:
         """Draw a child frame at its current position.

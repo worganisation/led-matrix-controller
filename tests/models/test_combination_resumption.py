@@ -5,14 +5,15 @@ from __future__ import annotations
 from functools import partial
 from threading import RLock
 from typing import TYPE_CHECKING, cast
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
-from content import Clock, Combination, GifViewer, RainingGrid, base
+import pytest
+from content import Clock, Combination, GifViewer, RainingGrid, Snake, base
 from content.base import StopType
+from content.print_progress import PrintProgress
 from models.matrix import ContentQueue, Matrix
 
 if TYPE_CHECKING:
-    import pytest
     from models.matrix import ContentParameters
     from utils.mqtt import MqttClient
 
@@ -79,4 +80,125 @@ def test_clock_and_rain_resume_after_alert(
         if resumed_frames is not None:
             resumed_frames.close()
 
+        rain._stop_rules_thread()
+
+
+@pytest.fixture
+def layer_matrix(monkeypatch: pytest.MonkeyPatch, mqtt_client: MqttClient) -> Matrix:
+    """Build a scheduler with manual frame advancement.
+
+    Args:
+        monkeypatch: Isolate content registration and worker startup.
+        mqtt_client: Disconnected controller client.
+
+    Returns:
+        Matrix with three compatible layers and an incompatible game.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    monkeypatch.setattr(Matrix, "_start_content_thread", Mock())
+    with patch("models.matrix.mtrx.RGBMatrix", return_value=Mock(width=64, height=64)):
+        return Matrix(
+            mqtt_client=mqtt_client,
+            content_works_with={
+                Clock: {PrintProgress, RainingGrid},
+                RainingGrid: {Clock, PrintProgress},
+                PrintProgress: {Clock, RainingGrid},
+            },
+        )
+
+
+@pytest.mark.parametrize("ending", ["cancel", "expire", "renew", "renew_after_edit"])
+def test_layer_departure_reconsiders_waiting_game(
+    layer_matrix: Matrix,
+    ending: str,
+) -> None:
+    """Schedule Snake between a high-priority layer and its surviving backgrounds.
+
+    Args:
+        layer_matrix: Matrix with manually advanced frames.
+        ending: How the progress layer leaves or renews its request.
+    """
+    renewing = ending.startswith("renew")
+    rain, clock, progress = RainingGrid(), Clock(), PrintProgress()
+    combination, game = Combination(), Snake()
+    layer_matrix.register_content(combination, clock, rain, progress, game)
+    progress.update_progress(50)
+    layer_matrix.request_content({"id": clock.id, "priority": 15})
+    layer_matrix.request_content({"id": rain.id, "priority": 20})
+    selected, parameters = layer_matrix._get_next_content()
+    assert selected is combination
+    layer_matrix.current_content = combination
+    combination.stop_reason = None
+    frames = iter(combination)
+
+    try:
+        next(frames)
+        assert combination.priority == 4
+        if not renewing:
+            layer_matrix.request_content({"id": game.id, "priority": 8})
+
+        assert combination.active
+
+        if ending == "expire":
+            progress.enabled = False
+        else:
+            progress.update_progress(None)
+            if ending == "renew_after_edit":
+                layer_matrix.request_content({"id": clock.id, "priority": 16})
+
+            if renewing:
+                progress.update_progress(75)
+
+        with pytest.raises(StopIteration):
+            next(frames)
+
+        layer_matrix._handle_content_stop(parameters, Mock())
+        if not renewing:
+            assert combination.priority == 15
+            assert layer_matrix._get_next_content()[0] is game
+
+        assert layer_matrix._get_next_content()[0] is combination
+        combination.stop_reason = None
+        frames = iter(combination)
+        next(frames)
+        assert rain.active
+        assert clock.active
+        if renewing:
+            assert combination.priority == 4
+            assert progress.active
+            assert progress.id in combination.content_ids
+        else:
+            assert set(combination.content_ids) == {clock.id, rain.id}
+
+        assert layer_matrix._content_queue.empty()
+    finally:
+        frames.close()
+        rain._stop_rules_thread()
+
+
+def test_cancel_before_first_frame(layer_matrix: Matrix) -> None:
+    """Start only the surviving layers when cancellation precedes rendering.
+
+    Args:
+        layer_matrix: Controller between selection and the first frame.
+    """
+    rain, clock, progress = (
+        RainingGrid(priority=20),
+        Clock(priority=15),
+        PrintProgress(priority=4),
+    )
+    combination = Combination(content=(clock, rain, progress), priority=4)
+    layer_matrix.register_content(combination, clock, rain, progress)
+    layer_matrix.current_content = combination
+    combination.active = True
+    progress.update_progress(50)
+    layer_matrix.request_content({"id": progress.id, "priority": None})
+    frames = iter(combination)
+
+    try:
+        next(frames)
+        assert combination.priority == 15
+        assert set(combination.content_ids) == {clock.id, rain.id}
+    finally:
+        frames.close()
         rain._stop_rules_thread()

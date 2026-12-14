@@ -276,7 +276,7 @@ class Matrix:
         self._next_frame_trace = 0.0
         self.content_works_with = content_works_with
 
-        self._brightness_setting = TransitionableParameterSetting(
+        brightness_setting = TransitionableParameterSetting(
             minimum=0,
             maximum=100,
             transition_rate=0.1,
@@ -288,12 +288,13 @@ class Matrix:
             instance=self,
             type_=int,
         )
+        brightness_setting.matrix = self
+        self.settings = {"brightness": brightness_setting}
         self.mqtt_client.add_topic_callback(
-            self._brightness_setting.mqtt_topic,
-            self._brightness_setting.on_message,
+            brightness_setting.mqtt_topic,
+            brightness_setting.on_message,
         )
 
-        self._brightness_setting.matrix = self
         self._brightness = options["brightness"]
 
         all_options = mtrx.RGBMatrixOptions()
@@ -312,10 +313,11 @@ class Matrix:
         )
 
         self.current_content_topic = self.mqtt_topic("current-content")
+        self.content_queue_topic = self.mqtt_topic("content-queue")
 
         self._content_queue = ContentQueue(
             mqtt_client=self.mqtt_client,
-            topic_root=self.mqtt_topic("content-queue"),
+            topic_root=self.content_queue_topic,
         )
 
         self._content_lock = RLock()
@@ -537,7 +539,12 @@ class Matrix:
         parameters: ContentParameters,
         set_content: Callable[[], None],
     ) -> None:
-        """Handle the content stopping."""
+        """Run cancellation cleanup and let queued content interrupt exit frames.
+
+        Args:
+            parameters: Request options to keep if the content resumes.
+            set_content: Display one frame of the exit animation.
+        """
         if self.current_content is None:
             return
 
@@ -556,10 +563,10 @@ class Matrix:
             )
 
             for _ in teardown_gen:
-                if self.current_content.stop_reason in {
-                    StopType.PRIORITY,
-                    StopType.COMBINED,
-                }:
+                reason = self.current_content.stop_reason
+                if reason in {StopType.PRIORITY, StopType.COMBINED} or (
+                    reason in {None, StopType.CANCEL} and not self._content_queue.empty()
+                ):
                     break
 
                 set_content()
@@ -603,7 +610,14 @@ class Matrix:
             self._queue_content_message(payload)
 
     def _queue_content_message(self, payload: ContentPayload) -> None:
-        """Apply a content request while holding the scheduler lock."""
+        """Apply a content request while holding the scheduler lock.
+
+        Args:
+            payload: Display request or cancellation.
+
+        Raises:
+            ValueError: If the supplied priority is not finite.
+        """
         target_content = self._content[payload["id"]]
         priority = payload["priority"]
         if priority is not None and not isfinite(priority):
@@ -626,6 +640,16 @@ class Matrix:
 
         if target_content.stop_reason in {StopType.CANCEL, StopType.EXPIRED}:
             target_content.stop_reason = None
+            if isinstance(self.current_content, Combination) and any(
+                child is target_content for child in self.current_content.content
+            ):
+                # A draining iterator cannot service a fresh request.
+                if self.current_content.active:
+                    self.current_content.stop(StopType.TRANSFORM_REQUIRED)
+                else:
+                    self._content_queue.add(target_content, parameters)
+
+                return
 
         # If they're both dynamic, they could be combined
         if isinstance(target_content, DynamicContent) and self.current_content:
@@ -672,7 +696,12 @@ class Matrix:
         if self.current_content is None or self.current_content.stop_reason in {
             StopType.PRIORITY,
             StopType.COMBINED,
+            StopType.CANCEL,
         }:
+            return
+
+        # A fresh request can arrive before the cancelled frame has finished cleanup.
+        if not self.current_content.active and self.current_content.stop_reason is None:
             return
 
         try:
@@ -683,11 +712,52 @@ class Matrix:
         if priority < self.current_content.priority:
             self.current_content.stop(StopType.PRIORITY, reset_priority=False)
 
+    def _finish_child(self, combination: Combination, child: DynamicContent) -> None:
+        """Serialize child retirement with display requests.
+
+        Args:
+            combination: Group whose iterator is rendering.
+            child: Layer that finished drawing.
+        """
+        with self._content_lock:
+            if not combination.active:
+                return
+
+            # Editing another layer can detach and re-add this child between frames.
+            if not child.active and _is_requested(child):
+                combination.stop(StopType.TRANSFORM_REQUIRED)
+                return
+
+            combination.remove_child(child)
+            if combination.active:
+                self._reconsider_combination(combination)
+
+    def _reconsider_combination(self, combination: Combination) -> None:
+        """Give waiting content precedence over lower-priority survivors.
+
+        Args:
+            combination: Displayed group including any draining children.
+        """
+        combination.priority = min(
+            (child.priority for child in combination.content if _is_requested(child)),
+            default=const.MAX_PRIORITY,
+        )
+        self._interrupt_for_queued_content()
+
     def _remove_content(self, target_content: ContentBase[Any]) -> None:
-        """Handle a request to remove content from the queue."""
+        """Cancel active or queued content, including a suspended round.
+
+        Args:
+            target_content: Content whose display request was withdrawn.
+        """
         for _, ctnt, prms in tuple(self._content_queue):
             if ctnt is target_content:
                 self._content_queue.remove(ctnt, prms)
+                if ctnt.stop_reason is StopType.PRIORITY:
+                    ctnt.stop(StopType.CANCEL)
+                    # Run synchronous cleanup without playing an exit animation over the alert.
+                    ctnt.teardown()
+
                 LOGGER.info(
                     "Removed content with ID `%s` from queue",
                     target_content.id,
@@ -706,15 +776,15 @@ class Matrix:
                 target_content.id,
             )
             self.current_content.stop(StopType.CANCEL)
-        elif isinstance(self.current_content, Combination):
-            for combined_content in self.current_content.content:
-                if combined_content is target_content:
-                    combined_content.stop(StopType.CANCEL)
-                    LOGGER.info(
-                        "Removed content with ID `%s` from combination",
-                        target_content.id,
-                    )
-                    break
+        elif isinstance(self.current_content, Combination) and any(
+            child is target_content for child in self.current_content.content
+        ):
+            target_content.stop(StopType.CANCEL)
+            self._reconsider_combination(self.current_content)
+            LOGGER.info(
+                "Removed content with ID `%s` from combination",
+                target_content.id,
+            )
 
     def _sort_content(self, *content: ContentBase[Any]) -> tuple[ContentBase[Any], ...]:
         """Order compatible layers from background to foreground.
@@ -817,6 +887,8 @@ class Matrix:
             c.validate_setup()
 
             self._content[c.id] = c
+            if isinstance(c, Combination):
+                c.on_child_finished = self._finish_child
 
             setting: Setting[Any]
             for setting in getattr(c, "settings", {}).values():
@@ -1042,27 +1114,38 @@ class Matrix:
 
     @current_content.setter
     def current_content(self, value: ContentBase[Any] | None) -> None:
-        self._current_content = value
+        """Report changes to the active content and its attributes.
 
+        Args:
+            value: Displayed content, or None for a blank panel.
+        """
+        self._current_content = value
+        self._publish_current_content()
+        LOGGER.info("Current Content: %s", value.id if value is not None else None)
+
+    def publish_content_state(self) -> None:
+        """Refresh the displayed content and pending requests together on discovery."""
+        with self._content_lock:
+            self._publish_current_content()
+            self._content_queue.send_mqtt_messages()
+
+    def _publish_current_content(self) -> None:
+        """Publish the active ID or clear it when the panel is idle."""
+        content = self.current_content
         self.mqtt_client.publish(
             topic=self.current_content_topic,
-            payload=value.id if value is not None else None,
+            payload=content.id if content is not None else None,
             retain=True,
         )
-        LOGGER.info(
-            "Current Content: %s",
-            value.id if value is not None else None,
-        )
-
         self.publish_attributes()
 
     def publish_attributes(self) -> None:
-        """Publish the attributes of the current content."""
+        """Retain the displayed content's attributes for new subscribers."""
+        content = self.current_content
         self.mqtt_client.publish(
             topic=f"{self.current_content_topic}/attributes",
-            payload=self.current_content.mqtt_attributes
-            if self.current_content is not None
-            else "{}",
+            payload=content.mqtt_attributes if content is not None else "{}",
+            retain=True,
         )
 
     def __del__(self) -> None:

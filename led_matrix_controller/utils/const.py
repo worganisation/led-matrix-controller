@@ -18,6 +18,7 @@ MQTT_USERNAME: Final[str] = SETTINGS.mqtt_username
 MQTT_PASSWORD: Final[str] = SETTINGS.mqtt_password
 MQTT_HOST: Final[str] = SETTINGS.mqtt_host
 HOSTNAME: Final[str] = SETTINGS.hostname_override
+AUDIO_MAX_MAGNITUDE_TOPIC: Final = f"/{HOSTNAME}/audio-processor/max-magnitude"
 
 IS_PI = gethostname().lower() == "mtrxpi" and platform != "darwin"
 

@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
 
 import pytest
+from content import Clock
 from content.audio_visualiser import AudioVisualiser
 from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
@@ -16,8 +17,11 @@ from content.setting import (
     TransitionableFrequencySetting,
     TransitionableParameterSetting,
 )
+from content.snake import TOPIC, Snake
 from main import get_library
+from models.matrix import Matrix
 from paho.mqtt.client import MQTTMessage
+from utils.const import AUDIO_MAX_MAGNITUDE_TOPIC
 from utils.mqtt import MqttClient
 from utils.mqtt_discovery import discovery_config, register_discovery
 
@@ -93,6 +97,80 @@ def test_discovery_lifecycle_does_not_overwrite_state(mqtt_client: MqttClient) -
     message.payload = b"online"
     callback(paho, None, message)
     assert paho.publish.call_args_list == first_configs
+
+
+def test_snake_discovery_restores_commands_and_live_counts(
+    mqtt_client: MqttClient,
+) -> None:
+    """Use discovered controls and recover the running board after an HA birth.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
+    game = Snake()
+    paho = cast("Mock", mqtt_client._client)
+    for setting in game.settings.values():
+        setting.matrix = Mock()
+        mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+
+    register_discovery(mqtt_client, (game,))
+    mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
+    configs = {
+        payload["default_entity_id"]: payload
+        for call in paho.publish.call_args_list
+        if call.args[0].endswith("/config") and (payload := loads(call.args[1]))
+    }
+    controls = {
+        "width_pixels": ("parameter/width-pixels", 3),
+        "intelligence": ("parameter/intelligence", 100),
+        "snake_speed": ("frequency/snake-speed", 1),
+        "food_generation_freq": ("frequency/food-generation-freq", 200),
+        "turn_chance": ("parameter/turn-chance", 0),
+        "turn_cooldown": ("parameter/turn-cooldown", 8),
+    }
+    counters = {"snake_length": 4, "food_count": 1, "high_score": 1}
+    selector = configs["select.mtrxpi_snake_score_scope"]
+    assert selector["options"] == ["Session", "All Time"]
+    callbacks = dict(call.args for call in paho.message_callback_add.call_args_list)
+    record = MQTTMessage(topic=f"{TOPIC}/parameter/all-time-best".encode())
+    record.payload = b"73"
+    record.retain = True
+    callbacks[record.topic](paho, None, record)
+    scope = MQTTMessage(topic=selector["command_topic"].encode())
+    scope.payload = b'"all_time"'
+    scope.retain = True
+    callbacks[scope.topic](paho, None, scope)
+    assert game.high_score == 73
+    scope.payload = b'"session"'
+    callbacks[scope.topic](paho, None, scope)
+
+    for slug, (suffix, value) in controls.items():
+        config = configs[f"number.mtrxpi_snake_{slug}"]
+        topic = config["command_topic"]
+        assert topic == f"{TOPIC}/{suffix}"
+        message = MQTTMessage(topic=topic.encode())
+        message.payload = dumps(value).encode()
+        message.retain = True
+        callbacks[topic](paho, None, message)
+
+    frames = iter(game)
+    for _ in range(4):
+        next(frames)
+        game.get_content()
+
+    paho.reset_mock()
+    birth = MQTTMessage(topic=b"homeassistant/status")
+    birth.payload = b"online"
+    callbacks["homeassistant/status"](paho, None, birth)
+    published = {call.args[0]: call.args[1] for call in paho.publish.call_args_list}
+    for slug, (_, value) in controls.items():
+        config = configs[f"number.mtrxpi_snake_{slug}"]
+        assert loads(published[config["state_topic"]]) == value
+
+    for slug, count in counters.items():
+        config = configs[f"sensor.mtrxpi_snake_{slug}"]
+        assert config["unique_id"] == f"mtrxpi_snake_{slug}"
+        assert published[config["state_topic"]] == count
 
 
 def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
@@ -354,3 +432,68 @@ def test_programmatic_updates_publish_current_state(mqtt_client: MqttClient) -> 
     assert [
         (call.args[0], loads(call.args[1])) for call in paho.publish.call_args_list
     ] == [(setting.mqtt_topic, 2.5), (setting.state_topic, 2.5)]
+
+
+def test_matrix_discovery_restores_brightness_and_queue(mqtt_client: MqttClient) -> None:
+    """Restore a retained brightness command and refresh a populated screen on HA birth.
+
+    Args:
+        mqtt_client: Controller connected to a mocked broker.
+    """
+    paho = cast("Mock", mqtt_client._client)
+    with patch("models.matrix.mtrx.RGBMatrix"):
+        matrix = Matrix(mqtt_client=mqtt_client, content_works_with={})
+
+    game = Snake()
+    clock = Clock(priority=7)
+    matrix.register_content(game, clock)
+    register_discovery(mqtt_client, (matrix, game, clock))
+    callbacks = dict(call.args for call in paho.message_callback_add.call_args_list)
+    mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
+    configs = {
+        payload["default_entity_id"]: payload
+        for call in paho.publish.call_args_list
+        if call.args[0].endswith("/config") and (payload := loads(call.args[1]))
+    }
+    brightness = configs["number.mtrxpi_matrix_brightness"]
+    assert (brightness["min"], brightness["max"], brightness["step"]) == (1, 100, 1)
+    command = brightness["command_topic"]
+    assert command == matrix.mqtt_topic("parameter/brightness")
+    message = MQTTMessage(topic=command.encode())
+    message.payload = b"29"
+    message.retain = True
+    callbacks[command](paho, None, message)
+    assert matrix.matrix.brightness == matrix.brightness == 29
+
+    matrix.current_content = game
+    matrix._content_queue.add(clock, {"source": "test"})
+    paho.reset_mock()
+    birth = MQTTMessage(topic=b"homeassistant/status")
+    birth.payload = b"online"
+    callbacks["homeassistant/status"](paho, None, birth)
+    retained = {
+        call.args[0]: call.args[1]
+        for call in paho.publish.call_args_list
+        if call.kwargs["retain"]
+    }
+    assert retained[f"{command}/state"] == "29"
+    assert brightness["state_topic"] == f"{command}/state"
+    assert command not in retained
+
+    current = configs["sensor.mtrxpi_current_content"]
+    assert retained[current["state_topic"]] == "snake"
+    assert loads(retained[current["json_attributes_topic"]])["id"] == "snake"
+    queue = configs["sensor.mtrxpi_content_queue"]
+    assert retained[queue["state_topic"]] == 1
+    assert loads(retained[queue["json_attributes_topic"]]) == {
+        "7.000": {"id": "clock", "parameters": {"source": "test"}},
+    }
+
+    audio = configs["sensor.mtrxpi_audio_processor_max_magnitude"]
+    assert audio["state_topic"] == AUDIO_MAX_MAGNITUDE_TOPIC
+    assert AUDIO_MAX_MAGNITUDE_TOPIC not in retained
+
+    matrix.clear_matrix()
+    published = {call.args[0]: call.args[1] for call in paho.publish.call_args_list}
+    assert published[current["state_topic"]] is None
+    assert loads(published[current["json_attributes_topic"]]) == {}

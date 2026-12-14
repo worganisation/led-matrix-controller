@@ -80,6 +80,10 @@ deploy:
 
 rain: run
 
+.PHONY: snake
+snake:
+	MQTT_USERNAME=emulator MQTT_PASSWORD=emulator AUDIO_VISUALISER_SHM_NAME=emulator uv run --locked python led_matrix_controller/play_snake.py
+
 restart:
 	sudo systemctl restart led_matrix_controller.service
 

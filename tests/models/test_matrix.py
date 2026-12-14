@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+from pathlib import Path
 from queue import Empty
 from signal import SIGTERM
 from threading import Event, RLock, Thread
@@ -10,7 +11,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
 
 import pytest
-from content import Clock, Combination, GifViewer, RainingGrid
+from content import Clock, Combination, GifViewer, RainingGrid, Sorter, base
 from content.base import ContentBase, StopType
 from models.matrix import ContentQueue, Matrix
 from utils import const
@@ -194,6 +195,37 @@ def test_stopped_rain_still_runs_teardown(
     assert not rain.active
     assert rain.priority == const.MAX_PRIORITY
     assert matrix._content_queue.empty()
+
+
+def test_bell_preempts_reselected_animation(
+    monkeypatch: pytest.MonkeyPatch,
+    mqtt_client: MqttClient,
+) -> None:
+    """Give a waiting bell the next frame even if the cancelled animation is reselected.
+
+    Args:
+        monkeypatch: Restore the content registry after the test.
+        mqtt_client: Disconnected controller client.
+    """
+    monkeypatch.setattr(base, "_CONTENT_STORE", {})
+    sorter = Sorter(priority=3)
+    bell = GifViewer(path=Path("alert/bell.gif"))
+    with patch("models.matrix.mtrx.RGBMatrix", return_value=Mock(width=64, height=64)):
+        matrix = Matrix(mqtt_client=mqtt_client, content_works_with={})
+
+    matrix.register_content(sorter, bell)
+    matrix.current_content = sorter
+    sorter.active = True
+    next(sorter.setup())
+
+    with patch.object(matrix, "_start_content_thread"):
+        matrix.request_content({"id": sorter.id, "priority": None})
+        matrix.request_content({"id": bell.id, "priority": 1})
+        matrix.request_content({"id": sorter.id, "priority": 3})
+
+    matrix._handle_content_stop({}, matrix.set_image_swap_canvas)
+    assert (matrix.tick, matrix._get_next_content()[0]) == (0, bell)
+    assert matrix._get_next_content()[0] is sorter
 
 
 def test_alert_interrupts_active_rain_without_teardown(mqtt_client: MqttClient) -> None:

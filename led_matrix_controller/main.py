@@ -14,6 +14,7 @@ from content import (
     ImageViewer,
     NowPlaying,
     RainingGrid,
+    Snake,
     Sorter,
 )
 from content.current_print import CurrentPrint
@@ -50,6 +51,7 @@ def get_library() -> tuple[ContentBase[Any], ...]:
         NowPlaying(),
         RainingGrid(),
         Sorter(),
+        Snake(),
         AudioVisualiser(),
     )
 
@@ -79,6 +81,7 @@ def main() -> None:
         RainingGrid: {Clock, CurrentPrint, PrintProgress},
         Sorter: {Clock},
         AudioVisualiser: {Clock},
+        Snake: set(),
     }
 
     matrix = Matrix(
@@ -105,10 +108,8 @@ def main() -> None:
         progress.update_progress,
     )
 
-    register_discovery(
-        mqtt_client,
-        (content for content in library if isinstance(content, DynamicContent)),
-    )
+    dynamic_content = (item for item in library if isinstance(item, DynamicContent))
+    register_discovery(mqtt_client, (matrix, *dynamic_content))
 
     mqtt_client.loop_forever()
 

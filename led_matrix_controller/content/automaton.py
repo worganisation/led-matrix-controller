@@ -70,9 +70,9 @@ class Automaton(DynamicContent, ABC):
     """Base class for a grid of cells."""
 
     STATE: ClassVar[type[StateBase]]
-    _RULES_SOURCE: ClassVar[list[Rule]] = []
+    _RULES_SOURCE: ClassVar[list[Rule]]
     if const.DEBUG_MODE:
-        _RULE_FUNCTIONS: ClassVar[list[Callable[..., MaskGen]]] = []
+        _RULE_FUNCTIONS: ClassVar[list[Callable[..., MaskGen]]]
 
     TRACK_STATES_DURATION: ClassVar[tuple[int, ...]] = ()
 
@@ -98,6 +98,12 @@ class Automaton(DynamicContent, ABC):
 
             super().__init__(f"Out of bounds: {current} + {delta} > {limit}")
 
+    def __init_subclass__(cls) -> None:
+        """Keep each simulation's registered rules and debug functions separate."""
+        cls._RULES_SOURCE = []
+        if const.DEBUG_MODE:
+            cls._RULE_FUNCTIONS = []
+
     def __post_init__(self) -> None:
         """Set the calculated attributes of the Grid."""
         DynamicContent.__post_init__(self)
@@ -105,8 +111,6 @@ class Automaton(DynamicContent, ABC):
         self.colormap = self.STATE.colormap()
         self.rules = deepcopy(self._RULES_SOURCE)
 
-        # Create the automaton; 0 is the default state
-        self.pixels = self.zeros()
         self.durations = self.zeros()
 
         # Create mask generators after all setup is done
@@ -249,35 +253,45 @@ class Automaton(DynamicContent, ABC):
         except Exception as error:  # ruff: ignore[blind-except] — Transfer worker failures to the rendering thread.
             self._rules_error = error
 
+    def _apply_rules(self, pixels: GridView, frame: int) -> None:
+        """Compute all active masks against the same grid before applying transitions.
+
+        Args:
+            pixels: Simulation grid to update in place.
+            frame: Tick used to select rules by frequency.
+        """
+        masks = tuple(
+            (target_slice, mask_gen(pixels), state, rand_mult)
+            for frequency, (
+                target_slice,
+                mask_gen,
+                state,
+                predicate,
+                rand_mult,
+            ) in self._rule_schedule
+            if frequency and frame % frequency == 0 and predicate(self)
+        )
+
+        for target_slice, mask, new_state, rand_mult in masks:
+            if rand_mult < 1:
+                mask &= const.RNG.random(mask.shape) < rand_mult  # ruff:ignore[redefined-loop-name]
+
+            if isinstance(new_state, int):
+                pixels[target_slice][mask] = new_state
+            else:
+                pixels[target_slice][mask] = const.RNG.choice(
+                    new_state,
+                    size=mask.sum(),
+                )
+
     def _produce_frames(self) -> None:
+        """Feed simulated frames to the display until the worker is stopped."""
         pixels = self.pixels.copy()
         prev_pixels = pixels.copy()
         frame = self.frame_index + 1
 
         while self.active and not self._rules_stop.is_set():
-            masks = tuple(
-                (target_slice, mask_gen(pixels), state, rand_mult)
-                for frequency, (
-                    target_slice,
-                    mask_gen,
-                    state,
-                    predicate,
-                    rand_mult,
-                ) in self._rule_schedule
-                if frequency and frame % frequency == 0 and predicate(self)
-            )
-
-            for target_slice, mask, new_state, rand_mult in masks:
-                if rand_mult < 1:
-                    mask &= const.RNG.random(mask.shape) < rand_mult  # ruff:ignore[redefined-loop-name]
-
-                if isinstance(new_state, int):
-                    pixels[target_slice][mask] = new_state
-                else:
-                    pixels[target_slice][mask] = const.RNG.choice(
-                        new_state,
-                        size=mask.sum(),
-                    )
+            self._apply_rules(pixels, frame)
 
             if self.TRACK_STATES_DURATION:
                 tracked_states_mask = np.isin(pixels, self.TRACK_STATES_DURATION)

@@ -28,7 +28,9 @@ Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyA
 
 Unit tests and CodSpeed benchmarks have separate repository-owned workflows. Both install native dependencies in a Python 3.11 container. Unit tests exclude benchmarks; CodSpeed runs only `tests/benchmark`, without coverage or parallel test workers.
 
-Home Assistant discovers the controller’s numeric, enum, boolean and text content settings through retained MQTT configurations under `homeassistant/`. The controller publishes these on broker connection and reconnection, and when Home Assistant announces `online` on `homeassistant/status`. Settings share the MtrxPi device and use stable `mtrxpi_<content>_<setting>` unique IDs and default entity IDs. Retained commands use the setting topics, while actual values are published separately under each topic’s `/state` suffix in the control’s units. Discovery publishes current state alongside configuration, and accepted commands, completed transitions and programmatic changes refresh it without feeding state back into command processing. Connecting preserves saved commands. Home Assistant’s MQTT integration must have discovery enabled with its default prefix and birth topic.
+Home Assistant discovers the matrix controls and sensors on the MtrxPi device. Enable MQTT discovery with the default `homeassistant/` prefix and birth topic. The controller publishes retained configurations on each broker connection and when Home Assistant announces `online` on `homeassistant/status`. Settings have stable `mtrxpi_<content>_<setting>` unique IDs and default entity IDs. The controller reads retained commands from the setting topics and reports actual values separately under each topic’s `/state` suffix. This preserves saved commands across reconnects.
+
+Use `number.mtrxpi_matrix_brightness` to set brightness from 1% to 100%. The current content sensor reports the displayed ID and its attributes. The content queue sensor reports the number of waiting requests and exposes them by priority in its `queue` attribute. The audio processor publishes the retained value for `sensor.mtrxpi_audio_processor_max_magnitude` while it processes audio.
 
 ## Frame tracing
 
@@ -163,6 +165,18 @@ It can also display a plant growth simulation, where the plants grow according t
 | `plant_decay_propagation_speed` | The speed at which a plant decays, in ticks |
 | `leaf_growth_chance` | The chance of a leaf growing in a valid location on any given tick, between 0 and 100 |
 
+
+### Snake
+
+Snake is an autonomous cellular automaton. Once queued, it finds paths to apples, grows a segment for each apple and occasionally takes a random turn. The crown and High Score sensor show the best round for the selected Score Scope. Session keeps the best until Snake is removed or the controller restarts. Notifications and automatic restarts between rounds preserve it. All Time uses the record retained by MQTT across sessions and controller restarts. If the snake gets trapped or fills the board, the result stays on screen for two seconds and the next round starts automatically.
+
+On MtrxPi, send `{"id":"snake","priority":3}` to `/mtrxpi/matrix/queue-content` to start the simulation. Send `{"id":"snake","priority":null}` to remove it. Give door and bell notifications lower numeric priorities, for example 1 and 2. Notifications interrupt Snake immediately. The board, movement, food and restart clocks pause until the same frame returns.
+
+Home Assistant discovers seven controls and three sensors on the MtrxPi device. Snake Length counts occupied cells and Food Count shows apples on the board. Width Pixels sets the size of each segment from 2 to 6 pixels. Changing width starts a fresh round on a resized board. Intelligence sets the percentage of ordinary moves that follow a shortest route to food. At 0% the snake wanders among legal moves. At 99% it plans every move except for discretionary turns set by Turn Chance. Selecting 100% starts a fresh round with guaranteed full-board play. It ignores random turns, follows a loop and takes shortcuts that preserve the order of the body without skipping apples. On an odd-sized board it reserves one corner for the last apple. Returning to a lower setting continues the current round with ordinary steering.
+
+Snake Speed and Food Generation Freq set the ticks between moves and extra apples. Lower values are faster. The defaults are 10 and 100 ticks at 100 ticks per second. Up to three apples can be on the board. Eating the last apple immediately places another if space remains. Turn Chance sets the probability of a random turn on each move once Turn Cooldown has elapsed. The cooldown starts at the beginning of the round and after each turn. It defaults to 16 ticks of visible play. Food and obstacle avoidance can prompt a turn at any time.
+
+For a desktop preview run `make snake` from the repository root with the [development dependencies](#development) and open [the emulator](http://localhost:8888). The simulation starts automatically and uses a disconnected MQTT client.
 
 ### Sorting Algorithms
 
