@@ -539,8 +539,7 @@ def test_perfect_play_fills_board(game: Snake, width: int) -> None:
             if game.status != "playing":
                 break
 
-    assert game.status == "won"
-    assert game.snake_length == size
+    assert (game.status, game.snake_length) == ("won", size)
     assert game.high_score == size - INITIAL_LENGTH
     game._draw()
     result = game.get_content()
