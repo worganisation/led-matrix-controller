@@ -24,6 +24,7 @@ from .audio_scenes import render_scene
 from .audio_scenes.dancers import DEFAULT_GROOVINESS, load_dance_sheet
 from .audio_scenes.london import load_traffic_sprites
 from .audio_scenes.rave.looks import (
+    DEFAULT_SHUFFLE_TIMEOUT,
     PRESETS,
     PRINTWORKS,
     Crowd,
@@ -33,6 +34,7 @@ from .audio_scenes.rave.looks import (
     Preset,
     Rave,
     ShuffleMode,
+    ShuffleSource,
     Stage,
     Venue,
     random_look,
@@ -174,6 +176,20 @@ class AudioVisualiser(DynamicContent):
         ShuffleMode,
         _RaveControl(icon="mdi:shuffle", strict=False),
     ] = ShuffleMode.OFF
+    rave_shuffle_source: Annotated[
+        ShuffleSource,
+        _RaveControl(icon="mdi:dice-multiple", invoke_settings_callback=False),
+    ] = ShuffleSource.PRESETS
+    rave_shuffle_timeout: Annotated[
+        int,
+        _RaveControl(
+            minimum=0,
+            maximum=120,
+            unit_of_measurement="s",
+            icon="mdi:timer-outline",
+            invoke_settings_callback=False,
+        ),
+    ] = DEFAULT_SHUFFLE_TIMEOUT
 
     low_freq_x: Annotated[
         int,
@@ -433,6 +449,8 @@ class AudioVisualiser(DynamicContent):
                 kick=previous_beat != self._motion.beat,
                 shuffle=self.rave_shuffle,
                 track=self._current_track(),
+                source=self.rave_shuffle_source,
+                timeout=self.rave_shuffle_timeout,
             )
             if look is None:
                 return

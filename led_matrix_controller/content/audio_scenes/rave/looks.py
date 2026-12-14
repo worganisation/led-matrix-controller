@@ -93,7 +93,7 @@ class Preset(StrEnum):
 
 
 class ShuffleMode(StrEnum):
-    """Choose what cues a new show on the next kick."""
+    """Choose what cues a new show."""
 
     OFF = auto()
     TIMED = auto()
@@ -114,6 +114,14 @@ class ShuffleMode(StrEnum):
             return cls.TIMED if value else cls.OFF
 
         return None
+
+
+class ShuffleSource(StrEnum):
+    """Choose how to compose each automatic show."""
+
+    PRESETS = auto()
+    RANDOM = auto()
+    MIXED = auto()
 
 
 class Look(NamedTuple):
@@ -293,6 +301,7 @@ def random_look(current: Look) -> Look:
     )
 
 
+DEFAULT_SHUFFLE_TIMEOUT: Final = 2
 _SHUFFLE_SECONDS: Final = 180
 _LOW: Final = 0.16
 _HIGH: Final = 0.41
@@ -309,6 +318,7 @@ class Rave:
     minimum: int = 20
     intensity: int = 100
     played: float = 0
+    kick_wait: float | None = None
     last_track: str | None = None
     keep_auto_lighting: bool = False
     energy: float = 0
@@ -322,6 +332,7 @@ class Rave:
             track: Current playback fingerprint, if available.
         """
         self.played = 0
+        self.kick_wait = None
         self.last_track = track
         self.keep_auto_lighting = self.look.lighting is Lighting.AUTO
 
@@ -339,7 +350,7 @@ class Rave:
             dt: Seconds of active Rave playback.
 
         Returns:
-            Whether the next kick should change shows.
+            Whether a shuffle cue is active.
         """
         if mode is ShuffleMode.OFF:
             return False
@@ -357,6 +368,26 @@ class Rave:
         self.played += dt
         return self.played >= _SHUFFLE_SECONDS
 
+    def _next_look(self, source: ShuffleSource) -> Look:
+        """Choose a new show while respecting a manual Auto lighting selection.
+
+        Args:
+            source: Pool of shows to draw from.
+
+        Returns:
+            A different preset or a freshly generated combination.
+        """
+        if source is ShuffleSource.MIXED:
+            source = choice((ShuffleSource.PRESETS, ShuffleSource.RANDOM))
+
+        if source is ShuffleSource.RANDOM:
+            look = random_look(self.look)
+        else:
+            current = self.look.preset
+            look = choice([show for key, show in PRESETS.items() if key != current])
+
+        return look._replace(lighting=Lighting.AUTO) if self.keep_auto_lighting else look
+
     def advance(
         self,
         motion: AudioMotion,
@@ -365,18 +396,22 @@ class Rave:
         kick: bool,
         shuffle: ShuffleMode,
         track: str | None,
+        source: ShuffleSource = ShuffleSource.PRESETS,
+        timeout: int = DEFAULT_SHUFFLE_TIMEOUT,
     ) -> Look | None:
-        """Follow the mix and change shows only on a fresh kick.
+        """Follow the mix and switch on the first kick or when the wait expires.
 
         Args:
             motion: Current band envelopes.
             dt: Seconds of active Rave playback.
             kick: Whether this tick detected a new kick.
-            shuffle: Selected trigger for rotating through named shows.
+            shuffle: Selected trigger for changing shows.
             track: Fresh fingerprint of the playing song, if known.
+            source: How to choose the next show.
+            timeout: Maximum seconds of active playback to wait for a kick.
 
         Returns:
-            A different curated show, keeping Auto lighting when selected.
+            The new show, or None while the current show continues.
         """
         target = 0.47 * motion.bass + 0.36 * motion.mids + 0.17 * motion.treble
         self.energy += (target - self.energy) * (1 - exp(-dt / 0.7))
@@ -390,18 +425,19 @@ class Rave:
             else:
                 self.automatic = Lighting.INDUSTRIAL
 
-        due = self._shuffle_due(shuffle, track, dt)
-        if not kick:
-            return None
-
         next_show = None
-        if due:
-            self.played = 0
-            self.last_track = track
-            current = self.look.preset
-            next_show = choice([look for key, look in PRESETS.items() if key != current])
-            if self.keep_auto_lighting:
-                next_show = next_show._replace(lighting=Lighting.AUTO)
+        if self._shuffle_due(shuffle, track, dt):
+            self.kick_wait = 0.0 if self.kick_wait is None else self.kick_wait + dt
+            if kick or self.kick_wait >= timeout:
+                self.played = 0
+                self.kick_wait = None
+                self.last_track = track
+                next_show = self._next_look(source)
+        else:
+            self.kick_wait = None
+
+        if not kick:
+            return next_show
 
         show = next_show or self.look
         drop = motion.kick >= _FIREWORK_KICK and (
