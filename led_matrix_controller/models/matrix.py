@@ -950,11 +950,18 @@ class Matrix:
         Args:
             span: Active frame trace, if sampled.
         """
-        image = Image.fromarray(self.array, "RGBA").convert("RGB")
-        if span is not None:
-            span.add_event("image.prepared")
+        if (upload := mtrx.upload_rgba) is not None:
+            if span is not None:
+                span.add_event("image.prepared")
 
-        self.canvas.SetImage(image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
+            upload(self.canvas, self.array)
+        else:
+            image = Image.fromarray(self.array, "RGBA").convert("RGB")
+            if span is not None:
+                span.add_event("image.prepared")
+
+            self.canvas.SetImage(image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
+
         if span is not None:
             span.add_event("canvas.uploaded")
 
