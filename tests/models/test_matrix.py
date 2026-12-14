@@ -594,7 +594,7 @@ def test_render_progress_is_published_only_after_a_frame() -> None:
     matrix = Mock(spec=Matrix)
     matrix.tick = 0
     matrix._last_progress_publish = 0.0
-    matrix._finish_swap.side_effect = partial(Matrix._finish_swap, matrix)
+    matrix._last_drawn = Mock()
     matrix.PROGRESS_PUBLISH_INTERVAL = Matrix.PROGRESS_PUBLISH_INTERVAL
     matrix.tick_condition = Mock()
     matrix.tick_condition.acquire.return_value = True
