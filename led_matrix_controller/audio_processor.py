@@ -7,6 +7,7 @@ import os
 import signal
 import threading
 import time
+from contextlib import ExitStack
 from typing import TYPE_CHECKING, Final
 
 import numpy as np
@@ -14,7 +15,7 @@ import pyaudio
 from scipy.fft import rfft
 from utils import const, to_kebab_case
 from utils.config import SETTINGS
-from utils.helpers import MAX_AUDIO_CHUNK_SIZE, AudioFrameBuffer
+from utils.helpers import MAX_AUDIO_CHUNK_SIZE, AudioFrameBuffer, AudioStyle
 from utils.mqtt import MqttClient
 from wg_utilities.loggers import get_streaming_logger
 
@@ -26,6 +27,7 @@ AV_CONTENT_ID: Final = "audio-visualiser"
 COMBO_CONTENT_ID: Final = "combination"
 _CONTENT_TOPIC_PREFIX: Final = f"/{to_kebab_case(const.HOSTNAME)}"
 CHUNK_SIZE_TOPIC: Final = f"{_CONTENT_TOPIC_PREFIX}/{AV_CONTENT_ID}/parameter/chunk-size"
+STYLE_TOPIC: Final = f"{_CONTENT_TOPIC_PREFIX}/{AV_CONTENT_ID}/parameter/style"
 SAMPLE_RATE_TOPIC: Final = (
     f"{_CONTENT_TOPIC_PREFIX}/{AV_CONTENT_ID}/parameter/sample-rate"
 )
@@ -43,20 +45,22 @@ class AudioProcessor:
     """Own the audio stream on one worker; MQTT only changes desired state."""
 
     def __init__(self) -> None:
+        """Register the capture controls and prepare the default spectrum."""
         self.active = False
         self.chunk_size = 441
         self.sample_rate = 44100
+        self.style = AudioStyle.SPECTRUM
         self.audio_visualiser_in_combination = False
         self.current_content: str | None = None
         self._state_lock = threading.Lock()
         self._shutdown = threading.Event()
         self.worker_thread: threading.Thread | None = None
-        self.max_magnitude = MIN_MAGNITUDE_ABSOLUTE_STEP
         self.magnitude_history: collections.deque[float] = collections.deque(
             maxlen=SETTINGS.magnitude_history_size,
         )
-        self.last_magnitude_update = time.monotonic()
+        self._configure_fft(self.style, self.chunk_size, self.sample_rate)
         self._last_telemetry = 0.0
+
         self.mqtt = MqttClient(connect=True)
         self.mqtt.add_text_topic_callback(
             CURRENT_CONTENT_TOPIC,
@@ -68,40 +72,82 @@ class AudioProcessor:
         )
         self.mqtt.add_topic_callback(CHUNK_SIZE_TOPIC, self._on_chunk_size_message)
         self.mqtt.add_topic_callback(SAMPLE_RATE_TOPIC, self._on_sample_rate_message)
+        self.mqtt.add_topic_callback(STYLE_TOPIC, self._on_style_message)
+
+    def _configure_fft(
+        self,
+        style: AudioStyle,
+        chunk_size: int,
+        sample_rate: int,
+    ) -> None:
+        """Start a fresh analysis window on activation or a configuration change.
+
+        Args:
+            style: Requested visualisation.
+            chunk_size: Samples per capture read.
+            sample_rate: Input samples per second.
+        """
+        self.fft_size = style.fft_size(chunk_size, sample_rate)
+        self._samples = np.zeros(self.fft_size)
+        self._window = np.hanning(self.fft_size) if style.windowed else None
+        # Anchor quiet input to a -20 dBFS sine so room noise cannot drive a full pulse.
+        self._floor = (
+            float(self._window.sum()) * 32768 * 0.1 / 2
+            if self._window is not None
+            else MIN_MAGNITUDE_ABSOLUTE_STEP
+        )
+
+        self.magnitude_history.clear()
+        self.max_magnitude = self._floor
+        self.last_magnitude_update = time.monotonic()
 
     def normalise_magnitudes(self, data: NDArray[np.int16]) -> NDArray[np.float64]:
-        """Apply the real FFT and keep silent and transient frames finite."""
-        magnitudes: NDArray[np.float64] = np.abs(rfft(data))
+        """Advance one hop and scale the FFT with the reported peak.
+
+        Args:
+            data: New mono PCM samples.
+
+        Returns:
+            Magnitudes from DC to Nyquist in the range zero to one.
+        """
+        if self._window is None:
+            spectrum = rfft(data)
+        else:
+            self._samples[: -data.size] = self._samples[data.size :]
+            self._samples[-data.size :] = data
+            spectrum = rfft((self._samples - self._samples.mean()) * self._window)
+
+        magnitudes: NDArray[np.float64] = np.abs(spectrum)
         current_max = float(magnitudes.max())
         self.magnitude_history.append(current_max)
-        previous = self.max_magnitude
-        target = (
-            float(np.percentile(self.magnitude_history, 95))
-            if len(self.magnitude_history) >= SETTINGS.magnitude_history_size / 2
-            else max(previous, current_max)
-        )
+
+        self.max_magnitude = max(self.max_magnitude, current_max)
         now = time.monotonic()
-        if now - self.last_magnitude_update >= SETTINGS.max_magnitude_update_frequency:
+        if (
+            now - self.last_magnitude_update >= SETTINGS.max_magnitude_update_frequency
+            and len(self.magnitude_history) >= SETTINGS.magnitude_history_size / 2
+        ):
             step = max(
-                previous * SETTINGS.max_magnitude_relative_step,
+                self.max_magnitude * SETTINGS.max_magnitude_relative_step,
                 MIN_MAGNITUDE_ABSOLUTE_STEP,
             )
             self.max_magnitude = max(
-                MIN_MAGNITUDE_ABSOLUTE_STEP,
-                float(np.clip(target, previous - step, previous + step)),
+                self._floor,
+                current_max,
+                float(np.percentile(self.magnitude_history, 95)),
+                self.max_magnitude - step,
             )
             self.last_magnitude_update = now
 
         if now - self._last_telemetry >= TELEMETRY_INTERVAL:
             self.mqtt.publish(
                 MAX_MAGNITUDE_TOPIC,
-                round(self.max_magnitude, 3),
+                self.max_magnitude,
                 retain=True,
             )
             self._last_telemetry = now
 
-        magnitudes /= max(target, MIN_MAGNITUDE_ABSOLUTE_STEP)
-        np.clip(magnitudes, 0, 1, out=magnitudes)
+        magnitudes /= self.max_magnitude
         return magnitudes
 
     def process_incoming_audio(self) -> None:
@@ -113,42 +159,64 @@ class AudioProcessor:
             os.kill(os.getpid(), signal.SIGTERM)
 
     def _run_stream(self) -> None:
-        audio = pyaudio.PyAudio()
+        """Refresh capture devices on activation and publish each complete transform.
+
+        Raises:
+            OSError: Audio capture fails outside transient device discovery.
+        """
+        capture = ExitStack()
         stream: pyaudio.Stream | None = None
         stream_config: tuple[int, int] | None = None
+        windowed: bool | None = None
         frames = AudioFrameBuffer()
         try:
             while not self._shutdown.is_set():
                 with self._state_lock:
                     active = self.active
                     config = (self.chunk_size, self.sample_rate)
+                    style = self.style
 
                 if not active or config != stream_config:
-                    if stream is not None:
-                        stream.close()
-                        stream = None
-                        stream_config = None
+                    capture.close()
+                    stream = None
+                    stream_config = None
 
                     if not active:
                         self._shutdown.wait(0.05)
                         continue
 
                     chunk_size, sample_rate = config
-                    stream = audio.open(
-                        format=pyaudio.paInt16,
-                        channels=1,
-                        rate=sample_rate,
-                        input=True,
-                        frames_per_buffer=chunk_size,
-                    )
+                    audio = pyaudio.PyAudio()
+                    capture.callback(audio.terminate)
+                    try:
+                        stream = audio.open(
+                            format=pyaudio.paInt16,
+                            channels=1,
+                            rate=sample_rate,
+                            input=True,
+                            frames_per_buffer=chunk_size,
+                        )
+                    except OSError as exc:
+                        if exc.errno != pyaudio.paInvalidDevice:
+                            raise
+
+                        LOGGER.warning("Capture input unavailable, refreshing devices")
+                        self._shutdown.wait(1)
+                        continue
+
+                    capture.callback(stream.close)
                     stream_config = config
-                    self.magnitude_history.clear()
+                    windowed = None
                     LOGGER.info("Audio stream configured: %s samples at %s Hz", *config)
 
                 if stream is None:
                     continue
 
                 chunk_size, sample_rate = config
+                if style.windowed != windowed:
+                    self._configure_fft(style, chunk_size, sample_rate)
+                    windowed = style.windowed
+
                 if stream.get_read_available() < chunk_size:
                     self._shutdown.wait(0.01)
                     continue
@@ -157,12 +225,32 @@ class AudioProcessor:
                     stream.read(chunk_size, exception_on_overflow=False),
                     dtype=np.int16,
                 )
-                frames.write(self.normalise_magnitudes(samples), chunk_size, sample_rate)
+                frames.write(
+                    self.normalise_magnitudes(samples),
+                    self.fft_size,
+                    sample_rate,
+                )
         finally:
-            if stream is not None:
-                stream.close()
-            audio.terminate()
+            capture.close()
             frames.close()
+
+    def _on_style_message(self, value: object) -> None:
+        """Select the analysis window without reopening the device.
+
+        Args:
+            value: Decoded visualiser style command.
+        """
+        if not isinstance(value, str):
+            return
+
+        try:
+            style = AudioStyle(value)
+        except ValueError:
+            LOGGER.warning("Ignoring invalid audio style: %r", value)
+            return
+
+        with self._state_lock:
+            self.style = style
 
     def _on_chunk_size_message(self, value: object) -> None:
         if type(value) is not int or not 1 <= value <= MAX_AUDIO_CHUNK_SIZE:

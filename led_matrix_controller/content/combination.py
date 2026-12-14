@@ -9,9 +9,13 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Annotated, Any
 
 import numpy as np
+from numpy.typing import (
+    NDArray,  # ruff:ignore[typing-only-third-party-import] — DynamicContent resolves field annotations at runtime.
+)
 from wg_utilities.loggers import get_streaming_logger
 
 from .base import StopType
+from .clock import Clock
 from .dynamic_content import DynamicContent
 from .setting import ParameterSetting
 
@@ -19,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator
 
     from content.base import GridView
-    from numpy.typing import DTypeLike, NDArray
+    from numpy.typing import DTypeLike
 
 LOGGER = get_streaming_logger(__name__)
 
@@ -37,6 +41,13 @@ class Combination(DynamicContent):
             icon="mdi:vector-combine",
         ),
     ] = ()
+
+    clock_override: tuple[int, NDArray[np.bool_]] | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
 
     on_child_finished: Callable[[Combination, DynamicContent], None] | None = field(
         default=None,
@@ -102,10 +113,10 @@ class Combination(DynamicContent):
         return content_chains
 
     def refresh_content(self) -> Generator[None, None, None]:
-        """Composite child frames until interrupted or reduced to a single layer.
+        """Composite each frame in layer order.
 
         Yields:
-            A display tick for each composite frame.
+            A display tick with the visible clock strokes tracked for this frame.
         """
         content_chains = self.get_content_chains(force_active=True)
 
@@ -117,6 +128,7 @@ class Combination(DynamicContent):
                 if self.multiple_opaque or self.none_opaque:
                     self.pixels.fill(0)
 
+                self.clock_override = None
                 for content in self.content:
                     if content.id not in content_chains:
                         if content.stop_reason not in {StopType.CANCEL, StopType.EXPIRED}:
@@ -175,11 +187,20 @@ class Combination(DynamicContent):
             if pixels.shape != self.pixels.shape:
                 self.pixels.fill(0)
 
+            self.clock_override = None
             destination[:] = pixels
             return
 
         mask = np.any(pixels != (0, 0, 0, 0), axis=-1)
         destination[mask] = pixels[mask]
+
+        if isinstance(content, Clock) and content.independent_brightness:
+            visible = np.zeros(self.pixels.shape[:2], dtype=np.bool_)
+            visible[y : y + height, x : x + width] = mask
+            self.clock_override = content.brightness, visible
+        elif self.clock_override is not None:
+            # A later layer owns covered strokes, even when it is also white.
+            self.clock_override[1][y : y + height, x : x + width][mask] = False
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
         """Change the opaque flag if necessary."""
