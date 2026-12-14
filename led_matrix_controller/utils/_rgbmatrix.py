@@ -30,12 +30,18 @@ except ImportError:
         Font,
     )
 
+    EMULATED = True
+else:
+    EMULATED = False
+
 
 class Canvas(ABC):
     """Helper for typing/instance checks on canvases.
 
     Based on https://github.com/hzeller/rpi-rgb-led-matrix/blob/master/bindings/python/rgbmatrix/core.pyx
     """
+
+    brightness: int
 
     @abstractmethod
     def Clear(self) -> None:  # ruff:ignore[invalid-function-name]

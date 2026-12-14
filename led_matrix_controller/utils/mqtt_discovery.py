@@ -20,11 +20,26 @@ if TYPE_CHECKING:
 
 
 def _title(value: str) -> str:
-    return value.replace("-", " ").replace("_", " ").title()
+    """Format a matrix identifier as a Home Assistant label.
+
+    Args:
+        value: Content ID, setting slug or option value.
+
+    Returns:
+        The display name with a lowercase "vs" between names.
+    """
+    return value.replace("-", " ").replace("_", " ").title().replace(" Vs ", " vs ")
 
 
 def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | None:
-    """Describe a supported setting using its existing MQTT and entity identities."""
+    """Describe a supported setting using its existing MQTT and entity identities.
+
+    Args:
+        setting: Controller setting to advertise.
+
+    Returns:
+        Discovery topic and configuration for controls managed by the controller.
+    """
     payload: dict[str, object] = {}
 
     if setting.type_ in {int, float}:
@@ -46,7 +61,9 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
         payload.update(
             options=[_title(option) for option in setting.type_],
             command_template="{{ slugify(value) | tojson }}",
-            value_template="{{ value_json.replace('_', ' ').title() }}",
+            value_template=(
+                "{{ value_json.replace('_', ' ').title().replace(' Vs ', ' vs ') }}"
+            ),
         )
     elif setting.type_ is bool:
         domain = "switch"
@@ -74,7 +91,7 @@ def discovery_config(setting: Setting[S]) -> tuple[str, dict[str, object]] | Non
         command_topic=setting.mqtt_topic,
         state_topic=f"{setting.mqtt_topic}/state",
         icon=setting.icon,
-        retain=True,
+        retain=setting.retain_command,
     )
 
     return f"homeassistant/{domain}/{unique_id}/config", payload

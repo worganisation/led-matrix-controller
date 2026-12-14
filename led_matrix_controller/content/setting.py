@@ -87,6 +87,9 @@ class Setting(Generic[S]):
     state_topic: str | None = field(default=None, init=False, repr=False)
     """Dedicated state topic assigned when discovery exposes this setting."""
 
+    retain_command: bool = True
+    """Persist a setting command unless it is a one-shot action such as Random."""
+
     type_: type[S] = field(init=False, repr=False)
     """The type of the setting's value (e.g. int, float, bool)."""
 
@@ -161,11 +164,27 @@ class Setting(Generic[S]):
         return coerced
 
     def _set_value_from_payload(self, payload: S) -> None:
-        """Set the value of the setting from the payload."""
-        LOGGER.info("Set `%s` value to %s", self.slug, str(payload)[:100])
+        """Apply a setting without logging potentially signed metadata values.
+
+        Args:
+            payload: Validated value from the broker.
+        """
+        if isinstance(payload, dict):
+            LOGGER.info("Set `%s` fields: %s", self.slug, list(payload))
+        else:
+            LOGGER.info("Set `%s` value to %s", self.slug, str(payload)[:100])
+
         self.value = payload
 
         self.matrix.publish_attributes()
+
+    def subscribe(self, client: MqttClient) -> None:
+        """Listen for commands on the setting's MQTT topic.
+
+        Args:
+            client: Controller connection used for command delivery.
+        """
+        client.add_topic_callback(self.mqtt_topic, self.on_message)
 
     def on_message(self, raw_payload: S) -> None:  # ruff:ignore[complex-structure]
         """Handle an MQTT message.
@@ -243,7 +262,7 @@ class Setting(Generic[S]):
             )
         else:
             # Exact same message retrieved
-            LOGGER.debug("Value unchanged: %r", payload)
+            LOGGER.debug("Value unchanged for `%s`", self.slug)
 
         self.publish_state()
 
