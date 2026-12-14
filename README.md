@@ -61,6 +61,81 @@ The clock follows panel brightness by default. Enable `switch.mtrxpi_clock_indep
 | `x_pos` | X position of the content |
 | `y_pos` | Y position of the content |
 
+### Audio visualiser
+
+Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or send the corresponding retained JSON string to `/mtrxpi/audio-visualiser/parameter/style`. The controller reports the selected value on `/mtrxpi/audio-visualiser/parameter/style/state`. You can switch during playback. All styles use the same `audio-visualiser` queue entry, draw behind the clock and resume after higher-priority alerts.
+
+| Home Assistant style | MQTT payload | Response to the microphone or aux input |
+| --- | --- | --- |
+| Spectrum (default) | `"spectrum"` | Maps frequency magnitudes to the configured colour gradient and focal points. |
+| Bass Jelly | `"bass_jelly"` | Jellyfish contract on kicks, glow with sustained bass and drift in silence. |
+| Dancing Penguins | `"dancing_penguins"` | Three penguins alternate feet and flap under an aurora. |
+| Dancing Aliens | `"dancing_aliens"` | Two disco partners mirror each other. Grooviness takes them from a gentle two-step to disco points, side kicks and star jumps. |
+| Dancing Skeleton | `"dancing_skeleton"` | A skeleton kicks, points and chatters its teeth under a harvest moon. |
+| Alien Abduction | `"alien_abduction"` | A saucer lifts a cow with each kick. |
+| Disco Toast | `"disco_toast"` | Toast pops out on the beat and sings along to the midrange. |
+| The Watcher | `"the_watcher"` | Bass opens a floating eye above a candlelit staircase. |
+| Neon Drive | `"neon_drive"` | A sports car bounces and flares its exhaust on a neon highway. |
+| London Drive | `"london_drive"` | A grey 2016 BMW 1 Series passes a black cab, a No. 15 double-decker, a Royal Mail van, an ambulance, a classic Mini and an ice cream van in a shuffled order with varying gaps. Big Ben shows London time. Each kick bounces the suspension and flares both exhaust tips on the left. Bass brightens the reflections, mids speed up the traffic and treble sparkles on the London Eye. |
+| Prism Bloom | `"prism_bloom"` | Rotating petals expand with the bass and shimmer with the treble. |
+| Godzilla vs Kong | `"godzilla_vs_kong"` | Kong punches and Godzilla stomps on alternating kicks. The ten towers light up from bass on the left to treble on the right, with one window holding each peak. Sustained bass charges Godzilla’s breath, mids open their jaws and treble scatters sparks. |
+| Rave | `"rave"` | Backlights pick out a crowd on each kick. Bass fills the haze, mids move the beams and treble catches the fixtures. |
+
+The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.
+
+#### Dancing Aliens
+
+Select **Dancing Aliens** on the Audio tab and adjust **Grooviness** (`number.mtrxpi_audio_visualiser_alien_grooviness`). At 0% the pair bob and mark time. At 50% (the default) they lift alternate knees and throw both arms up every fourth beat. Turn it higher for more pronounced disco points, side kicks and star jumps.
+
+Above 50%, the pair add a four-beat routine after every twelve regular steps. From 75% up they alternate four regular steps with four beats of choreography. Each step follows a detected kick. In silence they settle back into a gentle bob.
+
+The routines cycle through Walk Like an Egyptian, Thriller arms, Y–M–C–A, the Dab, Running Man, the Sprinkler, the Can-can, a breakdance freeze, the Floss, the Worm, a high and low five, and a toe-touch jump.
+
+For MQTT, send a retained integer from 0 to 100 to `/mtrxpi/audio-visualiser/parameter/alien-grooviness`. The controller reports the value on the same topic with `/state` appended. This setting only affects Dancing Aliens.
+
+#### Rave
+
+Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mtrxpi_audio_visualiser_rave_preset`. Printworks is the starting look. Each preset sets five independent controls. To put the violet eclipse in the red hall, start with The Ritual, select Press Halls for the venue and choose Inferno for the palette.
+
+| Preset | Venue | Crowd | Stage | Lighting | Palette |
+| --- | --- | --- | --- | --- | --- |
+| Printworks | Press Halls | Packed | Monolith | Industrial | Inferno |
+| The Ritual | Cathedral | On Shoulders | Eclipse | Hypnotic | Ultraviolet |
+| Sub Zero | Warehouse | Hands Up | LED Wall | Laser Tunnel | Ice Blue |
+| Closing Set | Outdoor Festival | Hands Up | DJ Booth | Euphoric | Amber |
+| Alien Transmission | The Void | Sparse | Giant Eye | Hypnotic | Acid Green |
+| Berlin Underground | Warehouse | Packed | DJ Booth | Blackout | Monochrome |
+| Headliner | Outdoor Festival | On Shoulders | LED Wall | Auto | Spectrum |
+| Golden Hour | Outdoor Festival | Hands Up | Pyramid | Euphoric | Sunset |
+| After Dark | Outdoor Festival | On Shoulders | Pyramid | Laser Tunnel | Midnight |
+| Blood Moon | The Void | Hands Up | Eclipse | Blackout | Inferno |
+| Ice Palace | Cathedral | Sparse | Monolith | Hypnotic | Ice Blue |
+| Acid House | Press Halls | On Shoulders | LED Wall | Laser Tunnel | Acid Green |
+| Desert Bloom | Outdoor Festival | Sparse | DJ Booth | Hypnotic | Sunset |
+| White Noise | Warehouse | Sparse | Giant Eye | Blackout | Monochrome |
+| Prism | Warehouse | Packed | Pyramid | Industrial | Spectrum |
+| Midnight Mass | Cathedral | Hands Up | LED Wall | Euphoric | Ultraviolet |
+| Stargazer | Outdoor Festival | Packed | Giant Eye | Hypnotic | Midnight |
+
+The Pyramid stage works in any venue. In Outdoor Festival, the Sunset and Midnight palettes add a skyline, distant tents and flags that move with the music. Golden Hour puts the sun behind the hills. After Dark sweeps cyan and violet beams overhead. A strong kick after a quieter passage or at the start of a 16-beat phrase can launch fireworks, with at least eight seconds between displays.
+
+The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. Choose **None** for an empty floor. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
+
+- **Auto** lighting follows the music's energy within the current show. It reassesses the rig on every fourth detected kick and returns to Hypnotic in quiet passages.
+- **Shuffle mode** (`select.mtrxpi_audio_visualiser_rave_shuffle`) chooses when to switch to a different named show. Changes land on the first detected kick after the cue. Choosing a preset or editing a part cancels a pending change. Selecting Auto lighting keeps it active across shuffles.
+- **Minimum brightness** (`number.mtrxpi_audio_visualiser_rave_minimum_brightness`) sets the idle light level. The default is 20% so the crowd stays faintly visible. **Beat intensity** (`number.mtrxpi_audio_visualiser_rave_beat_intensity`) controls how strongly the lights and crowd respond. It defaults to 100%. Both sliders run from 0 to 100 and keep their values across presets. The matrix brightness remains independent.
+
+| Shuffle mode | MQTT value | Cue |
+| --- | --- | --- |
+| Off | `"off"` | Keep the chosen show. |
+| Timed | `"timed"` | Three minutes of active Rave playback. Interruptions pause the timer. |
+| Track Change | `"track_change"` | A different track ID. The first report sets the starting point. |
+| Auto | `"auto"` | Track changes while metadata is available, otherwise three minutes of active playback. |
+
+The Home Assistant Rave track automation publishes a retained JSON object on `/mtrxpi/audio-visualiser/track`. It contains `track`, the SHA-256 fingerprint of the playing Topaz media ID or `null`, and `expires`, a Unix timestamp in seconds. It refreshes every minute during playback and expires after 90 seconds. Pausing and resuming the same song doesn't cue a change. A continuous DJ mix with one track ID counts as one song. Choose Timed for regular changes during a mix.
+
+For MQTT, publish a **non-retained** JSON string such as `"the_ritual"` or `"random"` to `/mtrxpi/audio-visualiser/parameter/rave-preset`. The controller retains the individual choices so reconnecting restores the same composition. Send direct edits as retained JSON to the same topic prefix with the control name in kebab case, for example `"laser_tunnel"` on `/mtrxpi/audio-visualiser/parameter/rave-lighting`, `"auto"` on `/mtrxpi/audio-visualiser/parameter/rave-shuffle` or `15` on `/mtrxpi/audio-visualiser/parameter/rave-minimum-brightness`. Boolean shuffle commands select Timed for `true` and Off for `false`. Read each effective value on the corresponding `/state` topic.
+
 ### Raining Grid
 
 A cellular automata that simulates the current rainfall. My Home Assistant instance sends messages to the Pi via MQTT to update the rain chance parameter.

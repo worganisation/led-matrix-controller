@@ -87,6 +87,9 @@ class Setting(Generic[S]):
     state_topic: str | None = field(default=None, init=False, repr=False)
     """Dedicated state topic assigned when discovery exposes this setting."""
 
+    retain_command: bool = True
+    """Persist a setting command unless it is a one-shot action such as Random."""
+
     type_: type[S] = field(init=False, repr=False)
     """The type of the setting's value (e.g. int, float, bool)."""
 
@@ -174,6 +177,14 @@ class Setting(Generic[S]):
         self.value = payload
 
         self.matrix.publish_attributes()
+
+    def subscribe(self, client: MqttClient) -> None:
+        """Listen for commands on the setting's MQTT topic.
+
+        Args:
+            client: Controller connection used for command delivery.
+        """
+        client.add_topic_callback(self.mqtt_topic, self.on_message)
 
     def on_message(self, raw_payload: S) -> None:  # ruff:ignore[complex-structure]
         """Handle an MQTT message.
