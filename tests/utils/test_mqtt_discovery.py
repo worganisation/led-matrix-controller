@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 from content.audio_visualiser import AudioVisualiser
+from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
 from content.setting import (
     FrequencySetting,
@@ -137,6 +138,17 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     )
     size = configs["mtrxpi_current_print_size"]
     assert (size["min"], size["max"], size["unit_of_measurement"]) == (10, 100, "%")
+    view = configs["mtrxpi_current_print_view"]
+    assert view["default_entity_id"] == "select.mtrxpi_current_print_view"
+    assert view["options"] == ["Live Print Bed", "Spinning Model"]
+    assert view["retain"]
+    rate = configs["mtrxpi_current_print_frame_rate"]
+    assert (rate["min"], rate["max"], rate["step"], rate["unit_of_measurement"]) == (
+        1,
+        60,
+        1,
+        "fps",
+    )
     rain = configs["mtrxpi_raining_grid_rain_chance"]
     assert (rain["min"], rain["max"], rain["step"], rain["mode"]) == (
         0,
@@ -270,6 +282,65 @@ def test_retained_commands_restore_scaled_state_without_feedback(
         if call.args[0].endswith("/state")
     }
     assert current_states[setting.state_topic] == pytest.approx(2.8)
+
+
+def test_print_view_command(mqtt_client: MqttClient) -> None:
+    """Restore a saved view and report only valid selections to Home Assistant.
+
+    Args:
+        mqtt_client: Disconnected client with real MQTT callback dispatch.
+    """
+    preview = CurrentPrint()
+    setting = preview.settings["view"]
+    setting.matrix = Mock()
+    register_discovery(mqtt_client, [preview])
+    mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+    paho = cast("Mock", mqtt_client._client)
+    callback = paho.message_callback_add.call_args.args[1]
+    message = MQTTMessage(topic=setting.mqtt_topic.encode())
+    message.retain = True
+    assert setting.value == "live_print_bed"
+
+    message.payload = b'"spinning_model"'
+    callback(paho, None, message)
+    assert setting.value == "spinning_model"
+    assert paho.publish.call_args.args == (setting.state_topic, '"spinning_model"')
+
+    message.payload = b'"unknown"'
+    callback(paho, None, message)
+    assert setting.value == "spinning_model"
+
+    message.payload = b'"live_print_bed"'
+    callback(paho, None, message)
+    assert setting.value == "live_print_bed"
+    assert paho.publish.call_args.args == (setting.state_topic, '"live_print_bed"')
+
+
+def test_print_frame_rate_command(mqtt_client: MqttClient) -> None:
+    """Restore a retained FPS command and keep its value on invalid updates.
+
+    Args:
+        mqtt_client: Disconnected client with real MQTT callback dispatch.
+    """
+    preview = next(item for item in get_library() if item.id == "current-print")
+    assert isinstance(preview, DynamicContent)
+    setting = preview.settings["frame_rate"]
+    setting.matrix = Mock()
+    register_discovery(mqtt_client, [preview])
+    mqtt_client.add_topic_callback(setting.mqtt_topic, setting.on_message)
+    paho = cast("Mock", mqtt_client._client)
+    callback = paho.message_callback_add.call_args.args[1]
+    message = MQTTMessage(topic=setting.mqtt_topic.encode())
+    message.retain = True
+    message.payload = b"24"
+    callback(paho, None, message)
+    assert setting.value == 24
+    assert paho.publish.call_args.args == (setting.state_topic, "24")
+
+    for invalid in (b"0", b"61", b"false", b"true", b"4.5"):
+        message.payload = invalid
+        callback(paho, None, message)
+        assert setting.value == 24
 
 
 def test_programmatic_updates_publish_current_state(mqtt_client: MqttClient) -> None:

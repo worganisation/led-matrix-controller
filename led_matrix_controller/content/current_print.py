@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import logging
 import re
-from bisect import bisect_right
 from collections.abc import (
     Callable,  # ruff: ignore[typing-only-standard-library-import] — DynamicContent resolves dataclass hints at runtime.
 )
 from dataclasses import dataclass, field
-from itertools import accumulate
+from enum import StrEnum, auto
 from threading import RLock, Timer
 from time import monotonic, time
 from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
@@ -18,36 +17,116 @@ import numpy as np
 from content.base import GridView, StopType
 from content.dynamic_content import DynamicContent
 from content.setting import ParameterSetting
-from PIL import Image, ImageOps, ImageSequence
+from print_preview.bed import PARK_FRAMES, prepare_frames, spinning_frames, strip_width
 from print_preview.protocol import DIRECTORY, STATE_TOPIC
 from pydantic import BaseModel, Field, ValidationError
 
 if TYPE_CHECKING:
     from collections.abc import Generator
-    from pathlib import Path
 
+    from numpy.typing import NDArray
+    from print_preview.timeline import Timeline
     from utils.mqtt import MqttClient
 
 LOGGER = logging.getLogger(__name__)
 COLOUR_TOPIC = "prusa/preview/colour"
 CHANNEL_MAX = 255
 MINT = (101, 255, 222)
+MODEL_TURN_SECONDS = 4
+
+
+class PrintView(StrEnum):
+    """Selectable views of the same verified print."""
+
+    LIVE_PRINT_BED = auto()
+    SPINNING_MODEL = auto()
 
 
 class PreviewState(BaseModel):
     """Retained lease for a file under the companion service's runtime directory."""
 
     run: Annotated[str, Field(pattern=r"^(?:[0-9a-f]{32}-[a-z0-9_]+)?$")]
-    phase: Literal["idle", "thumbnail", "ready"]
+    phase: Literal["idle", "thumbnail", "ready", "finished"]
+    position: Annotated[int | None, Field(ge=0, strict=True)] = None
+    size: Annotated[int | None, Field(gt=0, strict=True)] = None
+    paused: bool = False
     completion: Annotated[float | None, Field(ge=0, le=100)] = None
     expires: Annotated[float, Field(allow_inf_nan=False)]
 
 
+@dataclass(frozen=True, slots=True)
+class FrameStyle:
+    """Values baked into the pixels of a rendered window."""
+
+    size: int
+    colour: tuple[int, int, int]
+    strip: int
+
+
+@dataclass(slots=True)
+class Playback:
+    """A prepared sequence and its own clock, independent of queue selection."""
+
+    frames: tuple[NDArray[np.uint8], ...]
+    view: PrintView
+    style: FrameStyle
+    timeline: Timeline | None
+    started: float
+    frozen: float | None = None
+
+    def set_paused(self, *, paused: bool) -> None:
+        """Suspend or resume the preview clock without jumping ahead.
+
+        Args:
+            paused: Whether OctoPrint has suspended this job.
+        """
+        if paused and self.frozen is None:
+            self.frozen = monotonic()
+        elif not paused and self.frozen is not None:
+            self.started += monotonic() - self.frozen
+            self.frozen = None
+
+    def elapsed(self, now: float) -> float:
+        """Read the active time since this window was requested.
+
+        Args:
+            now: Monotonic observation time.
+
+        Returns:
+            Seconds of playback excluding paused time.
+        """
+        return (self.frozen if self.frozen is not None else now) - self.started
+
+    def frame(self) -> NDArray[np.uint8]:
+        """Play the selected orbit or sample the rolling print timeline.
+
+        Returns:
+            Ready-to-display panel pixels.
+        """
+        frames = self.frames
+        elapsed = self.elapsed(monotonic())
+        if self.view is PrintView.SPINNING_MODEL:
+            return frames[int(elapsed * len(frames) / MODEL_TURN_SECONDS) % len(frames)]
+
+        if self.timeline:
+            return frames[min(self.timeline.index(elapsed), len(frames) - 1)]
+
+        index = int(elapsed * 10)
+        if index >= PARK_FRAMES:
+            index = PARK_FRAMES + (index - PARK_FRAMES) % (len(frames) - PARK_FRAMES)
+
+        return frames[index]
+
+
 @dataclass(slots=True, kw_only=True)
 class CurrentPrint(DynamicContent):
-    """Play decoded preview frames, expiring immediately whenever the lease is idle."""
+    """Show the live bed or the complete model of the currently confirmed print."""
 
     IS_OPAQUE: ClassVar[bool] = True
+    view: Annotated[
+        PrintView,
+        ParameterSetting(icon="mdi:printer-3d", invoke_settings_callback=True),
+    ] = PrintView.LIVE_PRINT_BED
     size: Annotated[
         int,
         ParameterSetting(
@@ -59,19 +138,25 @@ class CurrentPrint(DynamicContent):
             invoke_settings_callback=True,
         ),
     ] = 100
+    frame_rate: Annotated[
+        int,
+        ParameterSetting(
+            minimum=1,
+            maximum=60,
+            icon="mdi:filmstrip",
+            unit_of_measurement="fps",
+            display_mode="slider",
+        ),
+    ] = 16
     _colour: tuple[int, int, int] = field(default=MINT, repr=False)
     _enabled: bool = field(default=True, repr=False)
     _state: PreviewState | None = field(default=None, repr=False)
-    _playback: tuple[tuple[GridView, ...], tuple[int, ...], float] | None = field(
-        default=None,
-        repr=False,
-    )
+    _playback: Playback | None = field(default=None, repr=False)
     _lock: RLock = field(default_factory=RLock, repr=False)
     _refresh: Timer | None = field(default=None, repr=False)
     _expiry: Timer | None = field(default=None, repr=False)
     _queue: Callable[[float | None], None] | None = field(default=None, repr=False)
     _progress: Callable[[float | None], None] | None = field(default=None, repr=False)
-    _loaded_phase: str | None = field(default=None, repr=False)
     _generation: int = field(default=0, repr=False)
 
     def attach(
@@ -191,7 +276,9 @@ class CurrentPrint(DynamicContent):
         try:
             state = PreviewState.model_validate(payload)
         except ValidationError:
-            LOGGER.warning("Ignoring malformed print preview state")
+            LOGGER.warning("Cannot confirm print preview state")
+            with self._lock:
+                self._clear()
             return
 
         with self._lock:
@@ -202,8 +289,6 @@ class CurrentPrint(DynamicContent):
                 self._clear()
                 return
 
-            if self._progress:
-                self._progress(state.completion)
             self._state = state
             self._expiry = Timer(state.expires - time(), self._expire, args=(state,))
             self._expiry.daemon = True
@@ -214,12 +299,49 @@ class CurrentPrint(DynamicContent):
                 or previous.expires <= time()
             ):
                 self._drop_frames()
+
+            if self._playback:
+                self._playback.set_paused(paused=state.paused)
+
+            if self._progress and (
+                not self._playback or self._playback.view is PrintView.SPINNING_MODEL
+            ):
+                self._progress(state.completion)
+
             if (
-                self._playback is None
-                or previous is None
-                or self._loaded_phase != state.phase
+                not previous
+                or (state.run, state.phase, state.size)
+                != (previous.run, previous.phase, previous.size)
+                or previous.expires <= time()
             ):
                 self._schedule()
+            elif state.position != previous.position or previous.paused != state.paused:
+                self._advance(previous.position, state)
+            elif not self._playback and not (self._refresh and self._refresh.is_alive()):
+                self._schedule()
+
+    def _advance(self, start: int | None, state: PreviewState) -> None:
+        """Keep one render in flight while the same job advances.
+
+        Args:
+            start: Previously confirmed file position.
+            state: Latest report for the same run and asset.
+        """
+        if (
+            state.phase != "ready"
+            or start is None
+            or state.position is None
+            or not start <= state.position <= (state.size or 0)
+        ):
+            self._schedule()
+            return
+
+        if self._playback and (self.view is PrintView.SPINNING_MODEL or state.paused):
+            return
+
+        # A running worker publishes its window before extending it to the latest report.
+        if not self._refresh or not self._refresh.is_alive():
+            self._schedule()
 
     def _expire(self, state: PreviewState) -> None:
         """Release the item if the timer still owns its lease.
@@ -243,64 +365,104 @@ class CurrentPrint(DynamicContent):
 
     def _drop_frames(self) -> None:
         """Discard decoded pixels and release only the preview's display request."""
-        self._playback = None
         self.pixels = np.zeros((self.height, self.width, 4), dtype=np.uint8)
-        self._loaded_phase = None
-        if self._queue:
-            self._queue(None)
+        if self._playback:
+            self._playback = None
+            if self._queue:
+                self._queue(None)
+
+            if self._progress and self._state:
+                self._progress(self._state.completion)
 
     def setting_update_callback(self, update_setting: str | None = None) -> None:
-        """Rebuild scaled pixels after a size change, preserving print and clock state.
+        """Prepare the selected view at the latest confirmed position and size.
 
         Args:
             update_setting: Changed content setting.
         """
-        if update_setting == "size":
+        if update_setting in {"view", "size"}:
             with self._lock:
                 self._schedule()
 
     def _schedule(self) -> None:
-        """Coalesce slider and colour changes away from the display loop."""
+        """Coalesce changes and prepare upcoming motion off the display loop."""
         self._generation += 1
         if self._refresh:
             self._refresh.cancel()
-        if not self._enabled:
+
+        state = self._state
+        if not self._enabled or not state or state.phase not in {"ready", "finished"}:
             self._drop_frames()
             return
 
-        if self._state and self._state.phase != "idle":
-            self._refresh = Timer(
-                0.08,
-                self._load,
-                args=(self._state, self._generation, self.size, self._colour),
-            )
-            self._refresh.daemon = True
-            self._refresh.start()
+        if (
+            state.position is None
+            or not state.size
+            or state.position > state.size
+            or (state.phase == "finished" and state.position != state.size)
+        ):
+            self._drop_frames()
+            return
+
+        style = FrameStyle(
+            self.size,
+            self._colour,
+            strip_width(state.position / state.size),
+        )
+        self._refresh = Timer(
+            0.08,
+            self._load,
+            args=(state, self._generation, style, monotonic()),
+        )
+        self._refresh.daemon = True
+        self._refresh.start()
 
     def _load(
         self,
         state: PreviewState,
         generation: int,
-        size: int,
-        colour: tuple[int, int, int],
+        style: FrameStyle,
+        requested: float,
     ) -> None:
         """Decode a snapshot off-thread and swap it in if still requested.
 
         Args:
             state: Render lease associated with this operation.
             generation: Decode request sequence used to discard late completions.
-            size: Selected percentage of the panel.
-            colour: Desired model RGB colour.
+            style: Display settings and strip width used to draw this window.
+            requested: Monotonic time of the update, before rendering began.
         """
-        path = (
-            DIRECTORY
-            / state.run
-            / ("ready.gif" if state.phase == "ready" else "thumbnail.png")
-        )
+        if state.position is None or not state.size:
+            return
+
+        directory = DIRECTORY / state.run
+        view = self.view
+        finished = state.phase == "finished"
+        timeline = None
+        playback = self._playback
         try:
-            frames, ends = decode_frames(path, size, colour)
-        except (ValueError, OSError):
-            LOGGER.warning("Cannot load preview asset %s", path.name)
+            if view is PrintView.SPINNING_MODEL:
+                frames = spinning_frames(directory, style.colour, style.size)
+            else:
+                frames, timeline = prepare_frames(
+                    directory,
+                    state.position,
+                    state.size,
+                    style.colour,
+                    style.size,
+                    finished=finished,
+                    frame_rate=self.frame_rate,
+                    previous=playback.timeline if playback else None,
+                    elapsed=playback.elapsed(requested) if playback else 0.0,
+                    cached=playback.frames
+                    if playback and playback.style == style
+                    else (),
+                )
+        except (ValueError, OSError, IndexError, EOFError):
+            LOGGER.warning("Cannot load print view %s", view)
+            with self._lock:
+                if generation == self._generation:
+                    self._drop_frames()
             return
 
         with self._lock:
@@ -310,17 +472,64 @@ class CurrentPrint(DynamicContent):
                 or self._state.expires <= time()
             ):
                 return
-            first = self._playback is None
-            self._loaded_phase = state.phase
-            self._playback = (frames, ends, monotonic())
-            if first and self._queue:
-                self._queue(4)
+
+            self._refresh = None
+            self._show(self._state, frames, view, style, timeline, requested)
+            if (
+                timeline
+                and not self._state.paused
+                and self._state.position != state.position
+            ):
+                self._schedule()
+
+    def _show(
+        self,
+        state: PreviewState,
+        frames: tuple[NDArray[np.uint8], ...],
+        view: PrintView,
+        style: FrameStyle,
+        timeline: Timeline | None,
+        requested: float,
+    ) -> None:
+        """Hand prepared frames to the panel without resetting its active clock.
+
+        Args:
+            state: Latest confirmed lease for this run.
+            frames: Compositable pixels for the new window.
+            view: Selected presentation of the current job.
+            style: Settings and progress strip captured when rendering these frames.
+            timeline: Motion clock, or None for a rotating view.
+            requested: Monotonic time at which rendering was requested.
+        """
+        previous = self._playback
+        if previous and previous.view is view and not previous.timeline and not timeline:
+            previous.frames = frames
+            previous.style = style
+            return
+
+        now = monotonic()
+        started = requested if timeline else now
+        if timeline and previous and previous.timeline:
+            started = timeline.aligned_start(
+                previous.timeline,
+                previous.elapsed(now),
+                now,
+                requested,
+            )
+
+        self._playback = Playback(frames, view, style, timeline, started)
+        self._playback.set_paused(paused=state.paused)
+        if self._progress:
+            self._progress(state.completion if view is PrintView.SPINNING_MODEL else None)
+
+        if previous is None and self._queue:
+            self._queue(4)
 
     def refresh_content(self) -> Generator[None, None, None]:
-        """Expire an empty selection before yielding, otherwise advance at GIF timing.
+        """Pick a prepared frame, retaining the job clock across interruptions.
 
         Yields:
-            A display tick while an asset is available.
+            A panel tick while the print lease is live.
         """
         playback = self._playback
         state = self._state
@@ -328,9 +537,7 @@ class CurrentPrint(DynamicContent):
             self.stop(StopType.EXPIRED)
             return
 
-        frames, ends, started = playback
-        elapsed = int((monotonic() - started) * 1000) % ends[-1]
-        self.pixels = frames[bisect_right(ends, elapsed)]
+        self.pixels[:] = playback.frame()
         yield
 
     def get_content(self) -> GridView:
@@ -340,43 +547,3 @@ class CurrentPrint(DynamicContent):
             The prepared 64x64 RGBA frame.
         """
         return self.pixels
-
-
-def decode_frames(
-    path: Path,
-    percent: int,
-    colour: tuple[int, int, int],
-) -> tuple[tuple[GridView, ...], tuple[int, ...]]:
-    """Fit master frames to the slider size and preserve their GIF durations.
-
-    Args:
-        path: Thumbnail PNG or grayscale master GIF.
-        percent: Percentage of the panel used by the fitted preview.
-        colour: RGB highlight colour for the shaded model.
-
-    Returns:
-        Centred RGBA frames and cumulative frame deadlines in milliseconds.
-    """
-    size = round(64 * percent / 100)
-    frames: list[GridView] = []
-    durations = []
-    with Image.open(path) as source:
-        if source.size != (64, 64):
-            raise ValueError("Expected a 64x64 print preview")
-
-        for frame in ImageSequence.Iterator(source):
-            durations.append(max(1, int(frame.info.get("duration", 100))))
-            image = (
-                ImageOps.colorize(frame.convert("L"), (0, 0, 0), colour)
-                if source.format == "GIF"
-                else frame.convert("RGB")
-            )
-            canvas = Image.new("RGBA", (64, 64), (0, 0, 0, 255))
-            offset = (64 - size) // 2
-            canvas.paste(
-                image.resize((size, size), Image.Resampling.LANCZOS),
-                (offset, offset),
-            )
-            frames.append(np.array(canvas))
-
-    return tuple(frames), tuple(accumulate(durations))

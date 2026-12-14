@@ -13,19 +13,20 @@ from json import dumps, loads
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 from uuid import uuid4
 
 import aiohttp
 import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 from PIL import Image, ImageOps
-from print_preview.protocol import DIRECTORY, IMAGE_TOPIC, STATE_TOPIC
-from pydantic import BaseModel, HttpUrl, SecretStr
+from print_preview.protocol import ACTIVE_POLL, DIRECTORY, IMAGE_TOPIC, STATE_TOPIC
+from pydantic import BaseModel, Field, HttpUrl, SecretStr, ValidationError
 from pydantic_settings import BaseSettings
 from yarl import URL
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from typing import IO
 
     from paho.mqtt.reasoncodes import ReasonCode
@@ -47,7 +48,6 @@ ACTIVE = {
     "Pausing",
     "Paused",
     "Resuming",
-    "Cancelling",
 }
 THUMBNAIL = re.compile(
     rb"; thumbnail(?:_PNG|_JPG|_QOI)? begin [^\n]*\n(.*?)\n; thumbnail(?:_PNG|_JPG|_QOI)? end",
@@ -55,6 +55,10 @@ THUMBNAIL = re.compile(
 )
 SPOOL_DIRECTORY = Path("/var/cache/mtrxpi-print-preview")
 FULL_PERCENT = 100
+FINISH_SECONDS = 17
+CONFIRM_SECONDS = 2 * ACTIVE_POLL
+LEASE_SECONDS = 3 * ACTIVE_POLL
+CACHE_SECONDS = 90
 HEADER_LIMIT = 2 * 1024 * 1024
 
 
@@ -71,10 +75,10 @@ class Settings(BaseSettings):
 class JobFile(BaseModel):
     """Identity of the file within OctoPrint storage."""
 
-    origin: str
-    path: str
-    date: int | None = None
-    size: int | None = None
+    origin: Literal["local"]
+    path: Annotated[str, Field(min_length=1)]
+    date: Annotated[int, Field(gt=0, strict=True)]
+    size: Annotated[int, Field(gt=0, strict=True)]
 
 
 class FileRecord(BaseModel):
@@ -87,10 +91,23 @@ class FileRecord(BaseModel):
 class Event(BaseModel):
     """Event identity used to deduplicate broker delivery."""
 
-    timestamp: float
+    timestamp: Annotated[float, Field(allow_inf_nan=False)]
     name: str
     origin: str | None = None
     path: str | None = None
+    size: int | None = None
+    duration: Annotated[float | None, Field(ge=0, allow_inf_nan=False)] = None
+
+    def matches(self, file: JobFile) -> bool:
+        """Match the full identity supplied by an OctoPrint lifecycle event.
+
+        Args:
+            file: Selected job confirmed through the job API.
+
+        Returns:
+            Whether the event identifies this exact storage path and byte count.
+        """
+        return (self.origin, self.path, self.size) == (file.origin, file.path, file.size)
 
     def ends(self, file: JobFile | None) -> bool:
         """Return whether this terminal event belongs to the confirmed job.
@@ -109,7 +126,7 @@ class Event(BaseModel):
         )
 
 
-def completion_percent(progress: dict[str, object]) -> float | None:
+def completion_percent(progress: Mapping[str, object]) -> float | None:
     """Estimate completion from elapsed and remaining seconds when available.
 
     Args:
@@ -159,7 +176,12 @@ class Listener:
         self.broker = broker
         self.file: JobFile | None = None
         self.run_id = ""
-        self.phase: Literal["idle", "thumbnail", "ready"] = "idle"
+        self.phase: Literal["idle", "thumbnail", "ready", "finished"] = "idle"
+        self.position: int | None = None
+        self.paused = False
+        self.started = 0.0
+        self.finish_until = 0.0
+        self.pending_done: Event | None = None
         self.blank_image_sent = False
         self.confirmed = 0.0
         self.completion: float | None = None
@@ -175,7 +197,10 @@ class Listener:
                 "run": self.run_id,
                 "phase": self.phase,
                 "completion": self.completion,
-                "expires": self.confirmed + 90,
+                "position": self.position,
+                "size": self.file.size if self.file else None,
+                "paused": self.paused,
+                "expires": self.finish_until or self.confirmed + LEASE_SECONDS,
             }),
             qos=1,
             retain=True,
@@ -194,6 +219,10 @@ class Listener:
     async def clear(self) -> None:
         """Invalidate the run before terminating work and discarding its files."""
         self.file = None
+        self.position = None
+        self.paused = False
+        self.finish_until = 0.0
+        self.pending_done = None
         self.elapsed = None
         self.completion = None
         self.run_id = ""
@@ -322,7 +351,9 @@ class Listener:
         """
         try:
             await self.fetch_and_render(file, directory)
-        except (aiohttp.ClientError, OSError, ValueError) as exc:
+        except ValueError:
+            LOGGER.warning("Unverified OctoPrint asset; skipping preview")
+        except (aiohttp.ClientError, OSError) as exc:
             LOGGER.warning(
                 "Preview acquisition failed (%s); retrying on next job check",
                 type(exc).__name__,
@@ -336,15 +367,18 @@ class Listener:
             file: Job identity reported by OctoPrint.
             directory: Private asset directory for this run.
         """
-        url = self.base / "api" / "files" / file.origin / file.path
-        async with self.http.get(url, allow_redirects=False) as response:
-            record = FileRecord.model_validate(await response.json())
+        record = await self.file_record(file)
+        if record is None:
+            return
 
         operations = []
         if record.thumbnail:
             operations.append(self.plugin_thumbnail(record.thumbnail, directory))
         if download := record.refs.get("download"):
-            operations.append(self.download_and_render(download, directory))
+            url = self.reference(download)
+            expected = self.base / "downloads" / "files" / file.origin / file.path
+            if url.path == expected.path:
+                operations.append(self.download_and_render(file, url, directory))
 
         # A failed download can still have a usable slicer thumbnail.
         results = await asyncio.gather(*operations, return_exceptions=True)
@@ -352,15 +386,46 @@ class Listener:
             if isinstance(result, BaseException):
                 raise result
 
-    async def download_and_render(self, reference: str, directory: Path) -> None:
-        """Generate a master GIF, terminating the native worker when cancelled.
+    async def file_record(self, file: JobFile) -> FileRecord | None:
+        """Verify the storage entry still has the selected path, timestamp and length.
 
         Args:
-            reference: File download reference reported by OctoPrint.
+            file: Identity from the active job API.
+
+        Returns:
+            The matching entry, or None if the file changed.
+
+        Raises:
+            aiohttp.ClientError: The file record request failed.
+            ValueError: OctoPrint returned an invalid file record.
+        """  # ruff: ignore[docstring-extraneous-exception] — File record requests propagate HTTP and validation errors.
+        url = self.base / "api" / "files" / file.origin / file.path
+        async with self.http.get(url, allow_redirects=False) as response:
+            record = await response.json()
+
+        if JobFile.model_validate(record) != file:
+            return None
+
+        return FileRecord.model_validate(record)
+
+    async def download_and_render(self, file: JobFile, url: URL, directory: Path) -> None:
+        """Prepare one job's build stages and turntable in a cancellable worker.
+
+        Args:
+            file: Identity of the active file.
+            url: Verified file download URL.
             directory: Private asset directory for this print run.
-        """
+
+        Raises:
+            aiohttp.ClientError: The download or file metadata request failed.
+            OSError: The spool or rendering worker is unavailable.
+            ValueError: OctoPrint returned invalid file metadata.
+        """  # ruff: ignore[docstring-extraneous-exception] — The downloader propagates HTTP, validation and spool errors.
         with NamedTemporaryFile(dir=SPOOL_DIRECTORY, suffix=".gcode") as target:
-            await self.download(self.reference(reference), directory, target.file)
+            await self.download(url, directory, target.file)
+            if target.tell() != file.size or await self.file_record(file) is None:
+                return
+
             target.flush()
             process = await asyncio.create_subprocess_exec(
                 sys.executable,
@@ -384,50 +449,179 @@ class Listener:
         payload = (directory / "ready.gif").read_bytes()
         self.broker.publish(IMAGE_TOPIC, payload, qos=1, retain=True)
         self.blank_image_sent = False
+        # The next job check confirms ownership before publishing the bed.
         self.phase = "ready"
-        self.publish()
 
-    async def reconcile(self, *, fresh: bool, start: Event | None = None) -> None:
-        """Confirm the selected active job and restart only superseded work.
+    async def reconcile(
+        self,
+        *,
+        fresh: bool,
+        start: Event | None = None,
+        done: Event | None = None,
+    ) -> None:
+        """Reconcile the selected job and any new lifecycle boundary.
 
         Args:
-            fresh: Whether this observation begins a new run, even for the same file.
-            start: File identity from a newly observed start event, when available.
-        """
+            fresh: Whether to invalidate a preceding run, even for the same file.
+            start: Start event requiring confirmation by the job API.
+            done: Success event requiring matching final job data.
+
+        Raises:
+            aiohttp.ClientError: The job request failed.
+            OSError: The runtime directory cannot be prepared.
+            ValueError: OctoPrint returned malformed JSON.
+            KeyError: The job response lacks a printer state.
+        """  # ruff: ignore[docstring-extraneous-exception] — Job checks propagate HTTP, decoding and directory errors.
+        if fresh:
+            await self.clear()
+
         async with self.http.get(
             self.base / "api" / "job",
             allow_redirects=False,
         ) as response:
             job = await response.json()
 
-        if job["state"] not in ACTIVE:
+        state = job["state"]
+        progress = job.get("progress") or {}
+        if state not in ACTIVE and state != "Operational":
             await self.clear()
             return
 
-        file = JobFile.model_validate(job["job"]["file"])
-        if start and (
-            start.path not in {None, file.path} or start.origin not in {None, file.origin}
+        try:
+            file = JobFile.model_validate(job["job"]["file"])
+        except (ValidationError, KeyError, TypeError):
+            await self.clear()
+            return
+
+        if start and not start.matches(file):
+            await self.clear()
+            return
+
+        if state == "Operational" or (
+            state == "Finishing" and (done or self.pending_done or self.finish_until)
         ):
-            if file != self.file:
+            await self.finish(file, progress, done)
+            return
+
+        if event := done or self.pending_done:
+            self.pending_done = event if self._matches_completion(event, time()) else None
+
+        await self.update(file, progress, paused=state in {"Pausing", "Paused"})
+
+    def _matches_completion(self, event: Event, now: float) -> bool:
+        """Check the event against the current rendered run and its last observation.
+
+        Args:
+            event: New or pending completion event.
+            now: Current Unix time in seconds.
+
+        Returns:
+            Whether the event still identifies a fresh success for this run.
+        """
+        earliest = max(int(self.started), now - CONFIRM_SECONDS)
+        return (
+            self.phase == "ready"
+            and self.file is not None
+            and now < self.confirmed + LEASE_SECONDS
+            and event.name == "PrintDone"
+            and event.matches(self.file)
+            and earliest <= event.timestamp <= now + 1
+            and event.duration is not None
+            and event.duration >= (self.elapsed or 0)
+        )
+
+    async def finish(
+        self,
+        file: JobFile,
+        progress: Mapping[str, object],
+        event: Event | None,
+    ) -> None:
+        """Accept success only for a rendered run with a matching terminal observation.
+
+        Args:
+            file: Storage identity still selected in OctoPrint.
+            progress: Final byte offset and print duration from the job API.
+            event: Live completion event, if one arrived.
+        """
+        now = time()
+        if file != self.file or (
+            self.phase == "finished" and progress.get("filepos") != file.size
+        ):
+            await self.clear()
+            return
+
+        if self.phase == "finished" and now < self.finish_until:
+            return
+
+        # Either the event or the final job counters can reach us first.
+        event = event or self.pending_done
+        if event is None:
+            if self.phase != "ready" or now - self.confirmed >= CONFIRM_SECONDS:
                 await self.clear()
             return
 
-        progress = job.get("progress") or {}
+        if event.duration is None or not self._matches_completion(event, now):
+            await self.clear()
+            return
+
+        duration = int(event.duration)
+        if progress.get("filepos") != file.size or progress.get("printTime") != duration:
+            self.pending_done = event
+            return
+
+        self.pending_done = None
+        self.phase = "finished"
+        self.position = file.size
+        self.paused = False
+        self.completion = None
+        self.finish_until = now + FINISH_SECONDS
+        self.publish_still(Image.new("L", (64, 64)))
+        self.blank_image_sent = True
+        self.publish()
+
+    async def update(
+        self,
+        file: JobFile,
+        progress: Mapping[str, object],
+        *,
+        paused: bool,
+    ) -> None:
+        """Renew progress or replace the run when the file or its counters restart.
+
+        Args:
+            file: Confirmed active job.
+            progress: OctoPrint file position and elapsed time data.
+            paused: Whether the printer is pausing or paused.
+
+        Raises:
+            OSError: The runtime directory cannot be prepared.
+        """  # ruff: ignore[docstring-extraneous-exception] — TemporaryDirectory propagates OS errors.
         elapsed = progress.get("printTime")
+        offset = progress.get("filepos")
+        position = offset if type(offset) is int and 0 <= offset <= file.size else None
         restarted = (
             isinstance(elapsed, int)
             and self.elapsed is not None
             and elapsed < self.elapsed
+        ) or (
+            position is not None
+            and self.position is not None
+            and position < self.position
         )
-        if fresh or restarted or file != self.file:
+        if restarted or file != self.file or self.phase == "finished":
             await self.clear()
             self.file = file
+            self.started = time()
             self.directory = TemporaryDirectory(dir=DIRECTORY, prefix=uuid4().hex + "-")
             directory = Path(self.directory.name)
             await asyncio.to_thread(directory.chmod, 0o750)
             self.run_id = directory.name
 
-        self.completion = completion_percent(progress)
+        if not (self.paused and paused):
+            self.position = position
+            self.completion = completion_percent(progress)
+
+        self.paused = paused
         self.confirmed = time()
         if isinstance(elapsed, int):
             self.elapsed = elapsed
@@ -436,11 +630,12 @@ class Listener:
             self.worker = asyncio.create_task(
                 self.produce(file, Path(self.directory.name)),
             )
+
         self.publish()
 
 
 async def watch(listener: Listener, events: asyncio.Queue[Event | None]) -> None:
-    """Reconcile events serially and renew active leases on periodic job checks.
+    """Reconcile events serially and sample file position while a job is active.
 
     Args:
         listener: Coordinator for the active print.
@@ -448,30 +643,37 @@ async def watch(listener: Listener, events: asyncio.Queue[Event | None]) -> None
     """
     last_start: Event | None = None
     while True:
-        fresh = False
-        start = None
-        try:
-            event = await asyncio.wait_for(events.get(), timeout=30)
-        except TimeoutError:
-            pass
-        else:
-            if event is None:
-                fresh = True
-                last_start = None
-            elif last_start and event.timestamp < last_start.timestamp:
-                continue
-            elif event.name == "PrintStarted" and event != last_start:
-                last_start = start = event
-                fresh = True
-            elif event.ends(listener.file):
-                await listener.clear()
-                continue
+        start = done = None
+        active_poll = 1 if listener.pending_done else ACTIVE_POLL
+        timeout = active_poll if listener.file else 30
 
         try:
-            await listener.reconcile(fresh=fresh, start=start)
+            event = await asyncio.wait_for(events.get(), timeout=timeout)
+        except TimeoutError:
+            event = None
+
+        if event is not None:
+            if last_start and event.timestamp < last_start.timestamp:
+                continue
+
+            if event.name == "PrintStarted" and event != last_start:
+                last_start = start = event
+            elif event.ends(listener.file):
+                if event.name != "PrintDone":
+                    await listener.clear()
+                    continue
+
+                done = event
+
+        try:
+            await listener.reconcile(fresh=start is not None, start=start, done=done)
         except (aiohttp.ClientError, OSError, ValueError, KeyError, TypeError) as exc:
             LOGGER.warning("Cannot confirm print (%s)", type(exc).__name__)
-            if time() >= listener.confirmed + 90:
+            if (
+                done
+                or listener.pending_done
+                or time() >= listener.confirmed + CACHE_SECONDS
+            ):
                 await listener.clear()
 
 
@@ -482,7 +684,7 @@ def clear_abandoned_downloads() -> None:
 
 
 async def run(settings: Settings) -> None:
-    """Subscribe to print events and reconcile the active job every thirty seconds.
+    """Subscribe to print events and reconcile the selected job.
 
     Args:
         settings: Validated service credentials and endpoints.
@@ -533,6 +735,8 @@ async def run(settings: Settings) -> None:
                 name=message.topic.rsplit("/", 1)[1],
                 origin=payload.get("origin"),
                 path=payload.get("path"),
+                size=payload.get("size"),
+                duration=payload.get("time"),
             )
         except (ValueError, KeyError, TypeError):
             LOGGER.warning("Invalid OctoPrint event on %s", message.topic)
