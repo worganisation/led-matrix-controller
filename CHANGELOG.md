@@ -2,6 +2,266 @@
 
 <!-- version list -->
 
+## v1.16.0 (2026-12-14)
+
+### Bug Fixes
+
+- Bind the Rave payload type to its parameter setting
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Confirm print completion across polls and refresh resumed progress
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Count food cells rather than coordinate elements
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Keep delayed MQTT snapshots from replacing resumed print layers
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Keep delayed MQTT snapshots from replacing resumed print layers
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Keep the print bed moving when high frame rates overlap progress reports
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Let a waiting bell preempt a reselected animation
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Preload audio artwork before the matrix drops privileges
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Prepare a rolling print preview from G-code feed rates
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Preserve Snake cancellation and validate autonomous timing
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Project the printer and part together and follow real extrusion moves
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Reject boolean MQTT commands before numeric setting coercion
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Reject boolean MQTT commands before numeric setting coercion
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Reject boolean MQTT commands before numeric setting coercion
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Reject boolean MQTT commands before numeric setting coercion
+  ([#591](https://github.com/worganisation/led-matrix-controller/pull/591),
+  [`f8c9a04`](https://github.com/worganisation/led-matrix-controller/commit/f8c9a04636e353bca358f29a85f3dda7280446b3))
+
+- Retain short turns and full infill passes on long print jobs
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Retain the highest score when MQTT recovery overlaps play
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Scale down the Kaiju Clash rivals while keeping their punch reach
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Serialise Rave edits and keep retained shows consistent
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Share read-only FFT frames and reopen capture on activation
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Show available Now Playing artwork and expire unusable covers
+  ([#592](https://github.com/worganisation/led-matrix-controller/pull/592),
+  [`37dc53e`](https://github.com/worganisation/led-matrix-controller/commit/37dc53e8c1f5d54590658a04f707031255e6ee45))
+
+- Show real London time on Big Ben in London Drive
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Soften the Kaiju Clash sunset behind the monsters
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Type optional clock masks and verify retained brightness
+  ([#591](https://github.com/worganisation/led-matrix-controller/pull/591),
+  [`f8c9a04`](https://github.com/worganisation/led-matrix-controller/commit/f8c9a04636e353bca358f29a85f3dda7280446b3))
+
+- Use the controller hostname format for Snake counters
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Widen the gap between the Kaiju Clash rivals by four pixels
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Yield to waiting content when a combined layer finishes
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+### Chores
+
+- Remove logs ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Sync shared configuration from github-config-files 0.14.7
+  ([#586](https://github.com/worganisation/led-matrix-controller/pull/586),
+  [`7e722c5`](https://github.com/worganisation/led-matrix-controller/commit/7e722c5abfe9bedc054aa5813bfd17a7d19e079b))
+
+- Synced file(s) with worganisation/github-config-files
+  ([#586](https://github.com/worganisation/led-matrix-controller/pull/586),
+  [`7e722c5`](https://github.com/worganisation/led-matrix-controller/commit/7e722c5abfe9bedc054aa5813bfd17a7d19e079b))
+
+- **deps**: Update astral-sh/setup-uv action to v10.4.2
+  ([#587](https://github.com/worganisation/led-matrix-controller/pull/587),
+  [`6561161`](https://github.com/worganisation/led-matrix-controller/commit/656116103fae888c6562d5c81c799f21b80bac89))
+
+### Code Style
+
+- Fixes from prek hooks ([#592](https://github.com/worganisation/led-matrix-controller/pull/592),
+  [`37dc53e`](https://github.com/worganisation/led-matrix-controller/commit/37dc53e8c1f5d54590658a04f707031255e6ee45))
+
+- Fixes from prek hooks ([#586](https://github.com/worganisation/led-matrix-controller/pull/586),
+  [`7e722c5`](https://github.com/worganisation/led-matrix-controller/commit/7e722c5abfe9bedc054aa5813bfd17a7d19e079b))
+
+### Features
+
+- Add Bass Jelly to the audio visualiser
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Add eight beat-driven audio visualisations
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Add eight beat-driven routines to Dancing Aliens
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Add eight more Rave presets for the crowd and stage lights
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Add Kaiju Clash to the audio visualiser
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Add London Drive to the audio visualiser
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Add London Drive, Rave and ten more audio-reactive scenes
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Bring Golden Hour and After Dark to the Rave festival stage
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Build a composable Rave audio visualiser with seven presets
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Build the current OctoPrint job on the matrix print bed
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Configure Snake width, planning and record scope with a clean result screen
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Control the print bed frame rate through MQTT
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Discover matrix brightness, display status and audio peak over MQTT
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Discover Snake controls and counters via MQTT
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Give the Kaiju Clash rivals moving jaws and glowing back plates
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Guarantee full-board Snake wins at maximum intelligence
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Rotate four classic moves into Dancing Aliens on the beat
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Run autonomous Snake and discover all matrix entities over MQTT
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Select the live print bed or spinning model over MQTT
+  ([#589](https://github.com/worganisation/led-matrix-controller/pull/589),
+  [`bd1b35d`](https://github.com/worganisation/led-matrix-controller/commit/bd1b35db6be60901b365b3d34419f03f14cab3a4))
+
+- Set independent brightness for visible clock characters
+  ([#591](https://github.com/worganisation/led-matrix-controller/pull/591),
+  [`f8c9a04`](https://github.com/worganisation/led-matrix-controller/commit/f8c9a04636e353bca358f29a85f3dda7280446b3))
+
+- Show Godzilla vs Kong in Home Assistant and keep the MQTT value
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Shuffle Rave on the first kick after a track change
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Shuffle six oncoming vehicles through London Drive
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Tune Dancing Aliens with a Grooviness slider
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Turn the Kaiju Clash skyline into a ten-band equaliser
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+### Refactoring
+
+- Use godzilla_vs_kong throughout the audio visualiser
+  ([#588](https://github.com/worganisation/led-matrix-controller/pull/588),
+  [`f7afdbe`](https://github.com/worganisation/led-matrix-controller/commit/f7afdbed4663499aa7d730ae1f965b7cfc3ca030))
+
+- Use shared MQTT numeric validation for Snake
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+### Testing
+
+- Check the winning Snake board before advancing to the next round
+  ([#416](https://github.com/worganisation/led-matrix-controller/pull/416),
+  [`10c0c80`](https://github.com/worganisation/led-matrix-controller/commit/10c0c8052e5bea92b6f0a3f75e5c46873b6c9890))
+
+- Compare rendered artwork pixels by value
+  ([#592](https://github.com/worganisation/led-matrix-controller/pull/592),
+  [`37dc53e`](https://github.com/worganisation/led-matrix-controller/commit/37dc53e8c1f5d54590658a04f707031255e6ee45))
+
+
 ## v1.15.0 (2026-12-05)
 
 ### Bug Fixes
