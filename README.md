@@ -65,6 +65,8 @@ The clock follows panel brightness by default. Enable `switch.mtrxpi_clock_indep
 
 ### Audio visualiser
 
+See [Designing audio scenes for 64×64](docs/audio-visuals.md) for a visual comparison of beat responses, an offline preview command and checks for new scenes.
+
 Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or send the corresponding retained JSON string to `/mtrxpi/audio-visualiser/parameter/style`. The controller reports the selected value on `/mtrxpi/audio-visualiser/parameter/style/state`. You can switch during playback. All styles use the same `audio-visualiser` queue entry, draw behind the clock and resume after higher-priority alerts.
 
 | Home Assistant style | MQTT payload | Response to the microphone or aux input |
