@@ -25,8 +25,39 @@ if TYPE_CHECKING:
 
     from content.base import GridView
     from numpy.typing import DTypeLike
+    from utils.helpers import AudioStyle
 
 LOGGER = get_streaming_logger(__name__)
+
+
+def _advance_layer(
+    layer: DynamicContent,
+    frames: Generator[None, None, None],
+    background: AudioStyle | None,
+) -> AudioStyle | None:
+    """Advance one layer with the audio background drawn so far in this frame.
+
+    Args:
+        layer: Content being rendered.
+        frames: Frame iterator for this layer.
+        background: Audio style behind this layer, if present.
+
+    Returns:
+        The audio style behind the next layer.
+
+    Raises:
+        StopIteration: The layer has finished playback.
+    """  # ruff: ignore[docstring-extraneous-exception] — next() propagates StopIteration.
+    if isinstance(layer, Clock):
+        layer.background_style = background
+        try:
+            next(frames)
+        finally:
+            layer.background_style = None
+    else:
+        next(frames)
+
+    return layer.style if isinstance(layer, AudioVisualiser) else background
 
 
 @dataclass(kw_only=True, slots=True)
@@ -113,15 +144,6 @@ class Combination(DynamicContent):
 
         return content_chains
 
-    def _set_clock_background(self) -> None:
-        """Pass the audio style behind the clock to its next frame in layer order."""
-        style = None
-        for layer in self.content:
-            if isinstance(layer, AudioVisualiser):
-                style = layer.style
-            elif isinstance(layer, Clock):
-                layer.background_style = style
-
     def refresh_content(self) -> Generator[None, None, None]:
         """Composite each frame in layer order.
 
@@ -139,7 +161,7 @@ class Combination(DynamicContent):
                     self.pixels.fill(0)
 
                 self.clock_override = None
-                self._set_clock_background()
+                background = None
                 for content in self.content:
                     if content.id not in content_chains:
                         if content.stop_reason not in {StopType.CANCEL, StopType.EXPIRED}:
@@ -149,7 +171,11 @@ class Combination(DynamicContent):
                         content_chains[content.id] = content.chain_generators()
 
                     try:
-                        next(content_chains[content.id])
+                        background = _advance_layer(
+                            content,
+                            content_chains[content.id],
+                            background,
+                        )
                     except StopIteration:
                         if self.on_child_finished is None:
                             self.remove_child(content)

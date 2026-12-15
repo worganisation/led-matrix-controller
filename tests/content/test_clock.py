@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import numpy as np
+import pytest
 from content import AudioVisualiser, Clock, Combination
+from content.base import StopType
 from content.clock import ClockLayout
 from content.setting import ParameterSetting
 from utils.helpers import AudioStyle
@@ -17,22 +19,24 @@ from utils.mqtt_discovery import register_discovery
 if TYPE_CHECKING:
     from pathlib import Path
 
-    import pytest
-
 
 def test_auto_layout_follows_the_visible_scene(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    mqtt_client: Mock,
 ) -> None:
     """Move the clock and its brightness mask between scenes within one second.
 
     Args:
         monkeypatch: Isolate the content registry, clock time and audio input.
         tmp_path: Empty directory for silent visualiser playback.
+        mqtt_client: Disconnected broker for changes to the active layers.
     """
     monkeypatch.setattr("content.base._CONTENT_STORE", {})
     monkeypatch.setattr("utils.helpers._AUDIO_FRAME_DIRECTORY", tmp_path)
     monkeypatch.setattr(Clock, "now_str", Mock(return_value="12:34:56"))
+    monkeypatch.setattr(ParameterSetting, "_MQTT_CLIENT", mqtt_client, raising=False)
+
     clock = Clock(independent_brightness=True, brightness=65)
     audio = AudioVisualiser()
     scene = Combination(content=(audio, clock))
@@ -68,6 +72,10 @@ def test_auto_layout_follows_the_visible_scene(
         clock.layout = ClockLayout.AUTO
         next(frames)
         assert clock.position == (18, 1)
+
+        audio.stop(StopType.CANCEL)
+        with pytest.raises(StopIteration):
+            next(frames)
 
     next(iter(clock))
     assert clock.position == (5, 27)

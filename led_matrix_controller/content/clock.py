@@ -181,7 +181,6 @@ class Clock(DynamicContent):
         previous = None
         while self.active:
             self._frame_layout = self._resolve_layout()
-            self.background_style = None
 
             scale = self.scale
             if self._frame_layout is not ClockLayout.CUSTOM:
