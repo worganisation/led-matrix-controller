@@ -10,7 +10,7 @@ This Raspberry Pi drives 4,096 RGB LEDs. I choose what to display from [Home Ass
 
 Listen for the first kick. The BMW bounces, the pink jellyfish contracts and a slice of toast leaves the toaster.
 
-*4,096* is an original 128 BPM track. The controller analysed it in 10 ms chunks, picked out all 108 kicks and drew each scene at 64×64. The videos enlarge those pixels and show the kick, bass, mids and treble readings underneath. Side A changes the trio every eight bars. Side B takes the same track through every Rave preset.
+*4,096* is an original 128 BPM track. The controller analysed it in 10 ms chunks, picked out all 108 kicks and drew each scene at 64×64. The videos enlarge those pixels and show the kick, bass, mids and treble readings underneath. Side A features all 13 styles, with a solo for Godzilla vs Kong when the beat drops. Side B takes the same track through every Rave preset.
 
 ### 00:00 · London to the kitchen
 
@@ -31,7 +31,13 @@ Listen for the first kick. The BMW bounces, the pink jellyfish contracts and a s
 | Alien Abduction | The Watcher | Spectrum |
 | :---: | :---: | :---: |
 | ![A flying saucer lifts a spotted cow](readme/audio/alien-abduction.gif) | ![An eye opens above a candlelit staircase](readme/audio/the-watcher.gif) | ![Blue and mint frequency bands cross the panel](readme/audio/spectrum.gif) |
-| The saucer scans the field between kicks. Each hit lifts the cow. | The eye narrows as the bass falls away. Watch it at **00:37.5** when the beat comes back. | Each frequency has a place on the panel. Louder notes push its colour towards mint in this mix. |
+| The saucer scans the field between kicks. Each hit lifts the cow. | Watch the eye narrow as the bass falls away and the halo keeps turning. | Each frequency has a place on the panel. Louder notes push its colour towards mint in this mix. |
+
+### 00:37.5 · The skyline is an equaliser
+
+| Godzilla vs Kong | How to read the city |
+| :---: | :--- |
+| ![Kong punches, Godzilla stomps and a blue beam crosses the skyline](readme/audio/godzilla-vs-kong.gif) | Kicks alternate between a punch and a stomp. Sustained bass charges Godzilla’s breath. In [Side A](readme/4096.mp4?raw=true), match the ten towers to the ten meters beside them, from bass on the left to treble on the right. A lit window holds each peak as the other lights fall. |
 
 ### 00:45 · Last dance
 
@@ -39,12 +45,6 @@ Listen for the first kick. The BMW bounces, the pink jellyfish contracts and a s
 | :---: | :---: | :---: |
 | ![Three penguins stepping under an aurora](readme/audio/dancing-penguins.gif) | ![Two aliens mirror each other beneath a disco ball](readme/audio/dancing-aliens.gif) | ![A skeleton dances under a harvest moon](readme/audio/dancing-skeleton.gif) |
 | Three penguins swap feet and flap under the northern lights. | At 86% [Grooviness](#dancing-aliens) the pair trade four ordinary steps for four beats of choreography. | Follow the kicks from the feet to the chattering jaw. |
-
-### The skyline is an equaliser
-
-| Godzilla vs Kong · still | How to read the city |
-| :---: | :--- |
-| ![Two figures on either side of a ten-tower skyline](readme/audio/godzilla-vs-kong.gif) | Look below the fight. Each tower shows a frequency band, from bass on the left to treble on the right. One lit window hangs above each falling column to mark its peak. Alternating kicks cue a punch and a stomp. |
 
 Choose any of the 13 styles in [Audio visualiser](#audio-visualiser). To see how a kick turns into movement, [compare four moments from the renderer](docs/audio-visuals.md).
 
