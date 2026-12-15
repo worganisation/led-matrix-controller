@@ -65,16 +65,129 @@ def _arm(
         draw.line((wrist + 1, top - 1, wrist + 2, top - 3), 9)
 
 
-def _gestures(draw: ImageDraw.ImageDraw, crowd: Crowd, sway: int, lift: int) -> None:
+def _heart_hands(draw: ImageDraw.ImageDraw, phase: float, lift: int) -> None:
+    """Frame a heart-shaped gap between a fan's fingers and thumbs.
+
+    Args:
+        draw: Silhouette canvas.
+        phase: Sway angle in radians.
+        lift: Upward displacement on a kick.
+    """
+    x = 32 + round(2 * sin(phase))
+    y = 35 - lift
+    _head(draw, x, 44 - lift, 4, 7)
+
+    for side in (-1, 1):
+        elbow = (x + side * 15, 46 - lift)
+        wrist = (x + side * 8, y)
+        draw.line(((x + side * 6, 55), elbow), 7, 4)
+        draw.line((elbow, wrist), 7, 3)
+        draw.line(
+            (wrist, (x + side * 7, y - 5), (x + side * 4, y - 6), (x, y - 2)),
+            7,
+            2,
+            joint="curve",
+        )
+        draw.line((wrist, (x, y + 6)), 7, 2)
+
+
+def _flags(draw: ImageDraw.ImageDraw, phase: float, lift: int) -> None:
+    """Wave two flags with a ripple travelling from each pole to its free edge.
+
+    Args:
+        draw: Silhouette canvas.
+        phase: Sway angle in radians.
+        lift: Upward displacement on a kick.
+    """
+    for base, height, width, direction in ((9, 19, 14, 1), (52, 23, 13, -1)):
+        pole = base + round(3 * sin(phase + direction))
+        top = height - lift
+        draw.line((base, 51, pole, top - 1), 8, 2)
+        draw.line((base, 51, pole, top - 1), 64)
+
+        for i in range(width):
+            x = pole + i * direction
+            y = top + round((1 + i / width) * sin(phase * 3 - i * 0.55))
+            draw.line((x, y, x, y + 8), 5)
+            band = y + 3
+            draw.line((x, band, x, band + 1), 245)
+            draw.point((x, y), 41)
+
+    _arm(draw, 26, 54, -2, 12 + lift, point=True)
+    _arm(draw, 42, 52, -5, 11 + lift, point=False)
+
+
+def _surfer(draw: ImageDraw.ImageDraw, phase: float, lift: int) -> None:
+    """Carry one dancer across a row of outstretched hands.
+
+    Args:
+        draw: Silhouette canvas.
+        phase: Sway angle in radians.
+        lift: Upward displacement on a kick.
+    """
+    x = 32 + round(5 * sin(phase))
+    y = 36 - 2 * lift + round(sin(2 * phase))
+
+    for shoulder, offset in ((16, -10), (27, -6), (33, 2), (47, 9)):
+        hand = x + offset
+        draw.line(((shoulder, 50), (hand, y + 1)), 12, 2)
+        draw.line((hand - 2, y + 1, hand + 2, y + 1), 12, 2)
+
+    draw.line(((x - 13, y - 4), (x - 9, y - 2), (x + 2, y + 1)), 7, 5)
+    draw.ellipse((x - 19, y - 9, x - 12, y - 2), 7)
+    draw.line((x - 17, y - 9, x - 14, y - 9), 79)
+    _arm(draw, x - 9, y - 2, 5, 8 + lift, point=False)
+
+    for knee, boot in ((-7, -4), (1, 3)):
+        foot = y + boot + round(2 * sin(phase * 2))
+        draw.line(((x, y + 1), (x + 9, y + knee), (x + 17, foot)), 7, 3)
+        draw.line((x + 17, foot, x + 18, foot - 4), 7, 2)
+
+
+def _glow_sticks(draw: ImageDraw.ImageDraw, phase: float, lift: int) -> None:
+    """Sweep glowing batons in staggered arcs across the crowd.
+
+    Args:
+        draw: Silhouette canvas.
+        phase: Sway angle in radians.
+        lift: Upward displacement on a kick.
+    """
+    for i, x in enumerate(range(6, 64, 10)):
+        wave = sin(2 * phase + i * 1.4)
+        hand = x + round(2 * wave)
+        top = 44 - (i * 4) % 7 - 2 * lift
+        draw.line((x, 53, hand, top), 8, 2)
+
+        tip = (hand + round(4 * wave), top - 9 + round(2 * abs(wave)))
+        draw.line(((hand, top), tip), 6, 5)
+        draw.line(((hand, top), tip), 113, 3)
+        draw.line(((hand, top), tip), 255)
+        draw.circle((hand, top + 1), 1, 8)
+
+
+def _gestures(draw: ImageDraw.ImageDraw, crowd: Crowd, phase: float, lift: int) -> None:
     """Pose the dancers above the surrounding heads.
 
     Args:
         draw: Silhouette canvas.
         crowd: Selected audience arrangement.
-        sway: Horizontal shift in pixels.
+        phase: Sway angle in radians.
         lift: Upward displacement on a kick.
     """
-    if crowd is Crowd.ON_SHOULDERS:
+    if crowd is Crowd.FESTIVAL_FLAGS:
+        _flags(draw, phase, lift)
+        return
+
+    if crowd is Crowd.GLOW_STICKS:
+        _glow_sticks(draw, phase, lift)
+        return
+
+    sway = round(sin(phase))
+    if crowd is Crowd.HEART_HANDS:
+        _heart_hands(draw, phase, lift)
+    elif crowd is Crowd.CROWD_SURFER:
+        _surfer(draw, phase, lift)
+    elif crowd is Crowd.ON_SHOULDERS:
         y = 34 - lift
         _head(draw, 32 + sway, y, 3, 8)
         draw.rectangle((28, y + 9, 36, 55), 8)
@@ -124,7 +237,7 @@ def audience(crowd: Crowd, step: int, lift: int) -> NDArray[np.float32]:
         top = 48 + (x * 7 // 3) % 4 - round(lift * (0.5 + 0.5 * sin(x + 1.2)))
         _head(draw, x + round(sin(phase + x)), top, 3, 13)
 
-    _gestures(draw, crowd, sway, lift)
+    _gestures(draw, crowd, phase, lift)
 
     for x, y, r in (
         (0, 53, 5),

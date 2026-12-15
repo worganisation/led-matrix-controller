@@ -29,7 +29,22 @@ class Crowd(StrEnum):
     HANDS_UP = auto()
     ON_SHOULDERS = auto()
     SPARSE = auto()
-    NONE = auto()
+    HEART_HANDS = auto()
+    FESTIVAL_FLAGS = auto()
+    CROWD_SURFER = auto()
+    GLOW_STICKS = auto()
+
+    @classmethod
+    def _missing_(cls, value: object) -> Crowd | None:
+        """Restore the smallest crowd for a saved empty-floor command.
+
+        Args:
+            value: MQTT payload outside the current selector options.
+
+        Returns:
+            Sparse for the saved "none" value or None for an invalid command.
+        """
+        return cls.SPARSE if value == "none" else None
 
 
 class Stage(StrEnum):
@@ -88,6 +103,10 @@ class Preset(StrEnum):
     PRISM = auto()
     MIDNIGHT_MASS = auto()
     STARGAZER = auto()
+    ONE_LOVE = auto()
+    OPEN_AIR = auto()
+    STAGE_DIVE = auto()
+    AFTERGLOW = auto()
     RANDOM = auto()
     CUSTOM = auto()
 
@@ -279,6 +298,34 @@ PRESETS: Final = {
         Stage.GIANT_EYE,
         Lighting.HYPNOTIC,
         Palette.MIDNIGHT,
+    ),
+    Preset.ONE_LOVE: Look(
+        Venue.PRESS_HALLS,
+        Crowd.HEART_HANDS,
+        Stage.MONOLITH,
+        Lighting.EUPHORIC,
+        Palette.INFERNO,
+    ),
+    Preset.OPEN_AIR: Look(
+        Venue.OUTDOOR_FESTIVAL,
+        Crowd.FESTIVAL_FLAGS,
+        Stage.MONOLITH,
+        Lighting.HYPNOTIC,
+        Palette.MIDNIGHT,
+    ),
+    Preset.STAGE_DIVE: Look(
+        Venue.PRESS_HALLS,
+        Crowd.CROWD_SURFER,
+        Stage.MONOLITH,
+        Lighting.INDUSTRIAL,
+        Palette.AMBER,
+    ),
+    Preset.AFTERGLOW: Look(
+        Venue.THE_VOID,
+        Crowd.GLOW_STICKS,
+        Stage.ECLIPSE,
+        Lighting.INDUSTRIAL,
+        Palette.ACID_GREEN,
     ),
 }
 

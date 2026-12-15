@@ -31,7 +31,7 @@ from utils.helpers import AudioStyle
 from utils.mqtt_discovery import register_discovery
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
 
 
 @pytest.fixture
@@ -77,6 +77,9 @@ def test_recall_edit_and_replay(
     preset = configs["mtrxpi_audio_visualiser_rave_preset"]
     assert preset["retain"] is False
     assert configs["mtrxpi_audio_visualiser_rave_stage"]["retain"]
+    assert configs["mtrxpi_audio_visualiser_rave_crowd"]["options"] == [
+        crowd.value.replace("_", " ").title() for crowd in Crowd
+    ]
 
     settings = visualiser.settings
     settings["rave_minimum_brightness"].on_message(13)
@@ -119,6 +122,30 @@ def test_recall_edit_and_replay(
     assert all(
         call.args[0].endswith("/state") for call in mqtt_client.publish.call_args_list
     )
+
+
+def test_replay_empty_floor_as_sparse(
+    visualiser: AudioVisualiser,
+    mqtt_client: Mock,
+) -> None:
+    """Restore a saved empty floor as a sparse crowd and report it to Home Assistant.
+
+    Args:
+        visualiser: Mixer receiving the retained crowd command.
+        mqtt_client: Recorder for the subscription and published state.
+    """
+    crowd = visualiser.settings["rave_crowd"]
+    crowd.subscribe(mqtt_client)
+    replay: Callable[[str], None] = mqtt_client.add_topic_callback.call_args.kwargs[
+        "retained_callback"
+    ]
+    replay("none")
+
+    assert visualiser.rave_crowd is visualiser._rave.look.crowd is Crowd.SPARSE
+    topic, payload = mqtt_client.publish.call_args.args
+    assert topic == crowd.state_topic
+    assert loads(payload) == "sparse"
+    assert mqtt_client.publish.call_args.kwargs["retain"]
 
 
 def test_custom_reports_the_actual_mix(
@@ -316,8 +343,8 @@ def test_mixed_shuffle_selects_a_source_per_cue(
         visualiser: Mixer receiving timed cues in silence.
         monkeypatch: Fix the two source draws and their resulting shows.
     """
-    named = PRESETS[Preset.SUB_ZERO]
-    generated = named._replace(crowd=Crowd.NONE)
+    named = PRESETS[Preset.STAGE_DIVE]
+    generated = named._replace(crowd=Crowd.HEART_HANDS)
     monkeypatch.setattr(
         "content.audio_scenes.rave.looks.choice",
         Mock(side_effect=[ShuffleSource.RANDOM, ShuffleSource.PRESETS, named]),
@@ -332,16 +359,33 @@ def test_mixed_shuffle_selects_a_source_per_cue(
 
     for look in (generated, named):
         visualiser._advance_scene(AudioStyle.RAVE, np.zeros(883), 25, 180)
-        assert visualiser._look() == look
+        assert visualiser._rave.look == visualiser._look() == look
         assert visualiser.rave_preset is look.preset
 
 
-def test_random_shuffle_timeout(visualiser: AudioVisualiser) -> None:
-    """Generate a fresh palette at the configured deadline and retain Auto lighting.
+def test_random_shuffle_timeout(
+    visualiser: AudioVisualiser,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Generate a fresh mix at the configured deadline and retain Auto lighting.
 
     Args:
         visualiser: Mixer configured for timed shuffles.
+        monkeypatch: Pick a specific crowd from the random generator's choices.
     """
+
+    def choose(options: Sequence[str]) -> str:
+        """Choose glow sticks when offered.
+
+        Args:
+            options: Available values for one part of the show.
+
+        Returns:
+            The glow stick crowd or the first available option.
+        """
+        return Crowd.GLOW_STICKS if Crowd.GLOW_STICKS in options else options[0]
+
+    monkeypatch.setattr("content.audio_scenes.rave.looks.choice", choose)
     visualiser.settings["rave_lighting"].on_message("auto")
     visualiser.settings["rave_shuffle_source"].on_message("random")
     visualiser.settings["rave_shuffle_timeout"].on_message(120)
@@ -355,6 +399,7 @@ def test_random_shuffle_timeout(visualiser: AudioVisualiser) -> None:
 
     visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 1)
     assert visualiser.rave_palette is not original.palette
+    assert visualiser._rave.look.crowd is visualiser.rave_crowd is Crowd.GLOW_STICKS
     assert visualiser.rave_lighting is Lighting.AUTO
     assert visualiser.rave_preset is visualiser._look().preset
 
@@ -662,6 +707,26 @@ def test_wall_separates_low_and_high_notes() -> None:
     assert high[16:27, 49:52, :3].mean() > low[16:27, 49:52, :3].mean()
 
 
+def test_crowd_silhouettes(visualiser: AudioVisualiser) -> None:
+    """Hold the blackout rig at full flash and isolate each crowd's bounce.
+
+    Args:
+        visualiser: Mixer receiving crowd choices over MQTT.
+    """
+    visualiser.settings["rave_lighting"].on_message("blackout")
+    silhouettes: set[bytes] = set()
+    for crowd in Crowd:
+        visualiser.settings["rave_crowd"].on_message(crowd.value)
+        assert visualiser._rave.look.crowd is crowd
+
+        still = render_rave(AudioMotion(kick=1), visualiser._rave)
+        lifted = render_rave(AudioMotion(kick=1, lift=1), visualiser._rave)
+        assert np.any(still[46:] != lifted[46:])
+        silhouettes.add(lifted[20:].tobytes())
+
+    assert len(silhouettes) == len(Crowd)
+
+
 def test_composable_layers(visualiser: AudioVisualiser) -> None:
     """Each custom control changes the rendered scene without dropping the other layers.
 
@@ -671,7 +736,7 @@ def test_composable_layers(visualiser: AudioVisualiser) -> None:
     motion = AudioMotion(kick=0.6, bass=0.8, mids=0.5, lift=0.25, treble=0.3)
     frame = render_rave(motion, visualiser._rave)
     for part, value in (
-        ("crowd", Crowd.NONE),
+        ("crowd", Crowd.FESTIVAL_FLAGS),
         ("stage", Stage.GIANT_EYE),
         ("lighting", Lighting.EUPHORIC),
         ("venue", Venue.THE_VOID),
@@ -684,4 +749,4 @@ def test_composable_layers(visualiser: AudioVisualiser) -> None:
 
     np.testing.assert_array_equal(frame[:, :, 0], frame[:, :, 1])
     np.testing.assert_array_equal(frame[:, :, 1], frame[:, :, 2])
-    assert visualiser._rave.look.crowd is Crowd.NONE
+    assert visualiser._rave.look.crowd is Crowd.FESTIVAL_FLAGS
