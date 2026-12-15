@@ -6,13 +6,15 @@ from enum import StrEnum
 from json import dumps
 from typing import TYPE_CHECKING
 
+from content.audio_visualiser import AudioVisualiser
+from content.combination import Combination
 from content.current_print import COLOUR_TOPIC, CurrentPrint
 from content.setting import TransitionableSettingMixin
 from content.snake import Snake, counter_topic
 from models.matrix import Matrix
 from print_preview.protocol import IMAGE_TOPIC
 
-from .const import AUDIO_MAX_MAGNITUDE_TOPIC
+from .const import AUDIO_MAX_MAGNITUDE_TOPIC, HOSTNAME
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable
@@ -175,6 +177,48 @@ def _matrix_sensors(matrix: Matrix) -> list[tuple[str, str]]:
     ]
 
 
+def _rave_button(client: MqttClient, audio: AudioVisualiser) -> tuple[str, str]:
+    """Subscribe to live shuffle presses and describe the button to Home Assistant.
+
+    Args:
+        client: Controller connection used for commands.
+        audio: Visualiser registered with the matrix.
+
+    Returns:
+        Discovery topic and encoded button configuration.
+    """
+    topic = f"/{HOSTNAME}/{audio.id}/rave-shuffle-now"
+    unique_id = "mtrxpi_audio_visualiser_rave_shuffle_now"
+
+    def press(payload: object) -> None:
+        """Ignore presses when an interruption leaves a child marked active.
+
+        Args:
+            payload: Decoded JSON command, true for a press.
+        """
+        current = audio.settings["rave_preset"].matrix.current_content
+        if payload is not True or current is None or not current.active:
+            return
+
+        if current is audio or (
+            isinstance(current, Combination)
+            and any(child is audio for child in current.content)
+        ):
+            audio.shuffle_rave_now()
+
+    client.add_topic_callback(topic, press, retained_callback=lambda _: None)
+    return f"homeassistant/button/{unique_id}/config", dumps({
+        "name": "Audio Visualiser: Rave Shuffle Now",
+        "unique_id": unique_id,
+        "default_entity_id": f"button.{unique_id}",
+        "device": _DEVICE,
+        "icon": "mdi:shuffle-variant",
+        "command_topic": topic,
+        "payload_press": "true",
+        "retain": False,
+    })
+
+
 def register_discovery(
     mqtt_client: MqttClient,
     contents: Iterable[Matrix | DynamicContent],
@@ -191,6 +235,9 @@ def register_discovery(
         if isinstance(content, Matrix):
             configs.extend(_matrix_sensors(content))
             state_publishers.append(content.publish_content_state)
+
+        if isinstance(content, AudioVisualiser):
+            configs.append(_rave_button(mqtt_client, content))
 
         if isinstance(content, Snake):
             content.mqtt_client = mqtt_client

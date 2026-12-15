@@ -404,6 +404,51 @@ def test_random_shuffle_timeout(
     assert visualiser.rave_preset is visualiser._look().preset
 
 
+@pytest.mark.parametrize("mode", [ShuffleMode.TIMED, ShuffleMode.TRACK_CHANGE])
+def test_shuffle_now_consumes_pending_cue(
+    visualiser: AudioVisualiser,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: ShuffleMode,
+) -> None:
+    """Press during a kick wait and start the next timer or track from that press.
+
+    Args:
+        visualiser: Rave mixer with an active show.
+        monkeypatch: Keep playback reports fresh and select predictable mixes.
+        mode: Automatic cue that becomes due before the press.
+    """
+    monkeypatch.setattr("content.audio_visualiser.time", Mock(return_value=100))
+    mixes = [PRESETS[Preset.ONE_LOVE], PRESETS[Preset.STAGE_DIVE]]
+    monkeypatch.setattr(
+        "content.audio_scenes.rave.looks.random_look",
+        Mock(side_effect=mixes),
+    )
+    visualiser.active = True
+    visualiser.receive_track({"track": "a" * 64, "expires": 190})
+    visualiser.settings["rave_lighting"].on_message("auto")
+    visualiser.settings["rave_shuffle_source"].on_message("random")
+    visualiser.settings["rave_shuffle"].on_message(mode.value)
+    visualiser.receive_track({"track": "b" * 64, "expires": 190})
+    quiet = np.zeros(883)
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 180)
+    assert visualiser._rave.kick_wait == 0
+
+    visualiser.shuffle_rave_now()
+    assert visualiser._rave.look == mixes[0]._replace(lighting=Lighting.AUTO)
+    assert visualiser.rave_shuffle is mode
+    assert visualiser.rave_shuffle_source is ShuffleSource.RANDOM
+
+    kick = quiet.copy()
+    kick[3] = 1
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 0.01)
+    visualiser._advance_scene(AudioStyle.RAVE, quiet, 25, 179)
+    assert visualiser.rave_preset is Preset.ONE_LOVE
+
+    visualiser.receive_track({"track": "c" * 64, "expires": 190})
+    visualiser._advance_scene(AudioStyle.RAVE, kick, 25, 1)
+    assert visualiser._rave.look == mixes[1]._replace(lighting=Lighting.AUTO)
+
+
 def test_shuffle_waits_for_an_active_kick(visualiser: AudioVisualiser) -> None:
     """Shuffle counts only active playback and waits for music after the deadline.
 

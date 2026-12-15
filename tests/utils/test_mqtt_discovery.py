@@ -7,8 +7,9 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
 
 import pytest
-from content import Clock
+from content import Clock, Combination
 from content.audio_visualiser import AudioVisualiser
+from content.base import StopType
 from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
 from content.setting import (
@@ -22,6 +23,7 @@ from main import get_library
 from models.matrix import Matrix
 from paho.mqtt.client import MQTTMessage
 from utils.const import AUDIO_MAX_MAGNITUDE_TOPIC
+from utils.helpers import AudioStyle
 from utils.mqtt import MqttClient
 from utils.mqtt_discovery import discovery_config, register_discovery
 
@@ -294,6 +296,87 @@ def test_audio_style_commands_round_trip(mqtt_client: MqttClient) -> None:
         state = paho.publish.call_args
         assert state.args == (config["state_topic"], dumps(command))
         assert state.kwargs["retain"] is True
+
+
+def test_rave_shuffle_button(mqtt_client: MqttClient) -> None:
+    """Accept live button presses while Rave is visible alone or behind the clock.
+
+    Args:
+        mqtt_client: Disconnected client with real MQTT callback dispatch.
+    """
+    paho = cast("Mock", mqtt_client._client)
+    with patch("models.matrix.mtrx.RGBMatrix"):
+        matrix = Matrix(mqtt_client=mqtt_client, content_works_with={})
+
+    visualiser = AudioVisualiser(style=AudioStyle.RAVE, priority=20)
+    clock = Clock(priority=15)
+    combination = Combination(content=(visualiser, clock), priority=15)
+    matrix.register_content(visualiser, clock, combination)
+    register_discovery(mqtt_client, [visualiser])
+    mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
+
+    button_id = "mtrxpi_audio_visualiser_rave_shuffle_now"
+    button = next(
+        loads(call.args[1])
+        for call in paho.publish.call_args_list
+        if call.args[0] == f"homeassistant/button/{button_id}/config"
+    )
+    assert button["default_entity_id"] == f"button.{button_id}"
+    assert button["retain"] is False
+
+    press = next(
+        call.args[1]
+        for call in paho.message_callback_add.call_args_list
+        if call.args[0] == button["command_topic"]
+    )
+    message = MQTTMessage(topic=button["command_topic"].encode())
+    message.payload = button["payload_press"].encode()
+
+    def check_ignored() -> None:
+        """Keep both the live mix and the broker's saved settings intact."""
+        previous = visualiser._rave.look
+        paho.publish.reset_mock()
+        press(paho, None, message)
+        assert visualiser._rave.look == previous
+        paho.publish.assert_not_called()
+
+    check_ignored()
+    matrix.current_content = visualiser
+    message.retain = True
+    check_ignored()
+
+    message.retain = False
+    message.payload = b"1"
+    check_ignored()
+
+    message.payload = button["payload_press"].encode()
+    visualiser.style = AudioStyle.SPECTRUM
+    check_ignored()
+
+    visualiser.style = AudioStyle.RAVE
+    for current in (visualiser, combination):
+        current.active = True
+        matrix.current_content = current
+        previous = visualiser.rave_preset
+        paho.publish.reset_mock()
+        press(paho, None, message)
+
+        assert visualiser.rave_preset is not previous
+        assert visualiser.rave_preset is visualiser._rave.look.preset
+        paho.publish.assert_any_call(
+            visualiser.settings["rave_preset"].state_topic,
+            dumps(visualiser.rave_preset),
+            qos=1,
+            retain=True,
+            properties=None,
+        )
+
+    combination.stop(StopType.PRIORITY, reset_priority=False)
+    assert visualiser.active
+    check_ignored()
+    matrix.current_content = clock
+    check_ignored()
+    matrix.current_content = None
 
 
 def test_retained_commands_restore_scaled_state_without_feedback(

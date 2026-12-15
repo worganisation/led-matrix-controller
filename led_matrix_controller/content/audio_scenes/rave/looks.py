@@ -378,10 +378,18 @@ class Rave:
         Args:
             track: Current playback fingerprint, if available.
         """
+        self.keep_auto_lighting = self.look.lighting is Lighting.AUTO
+        self._reset_cue(track)
+
+    def _reset_cue(self, track: str | None) -> None:
+        """Start counting from the current track and clear any wait for a kick.
+
+        Args:
+            track: Current playback fingerprint, if available.
+        """
         self.played = 0
         self.kick_wait = None
         self.last_track = track
-        self.keep_auto_lighting = self.look.lighting is Lighting.AUTO
 
     def _shuffle_due(
         self,
@@ -415,15 +423,18 @@ class Rave:
         self.played += dt
         return self.played >= _SHUFFLE_SECONDS
 
-    def _next_look(self, source: ShuffleSource) -> Look:
-        """Choose a new show while respecting a manual Auto lighting selection.
+    def shuffle_now(self, source: ShuffleSource, track: str | None) -> Look:
+        """Consume the current cue and choose a show with the user's lighting preference.
 
         Args:
             source: Pool of shows to draw from.
+            track: Current playback fingerprint, if available.
 
         Returns:
             A different preset or a freshly generated combination.
         """
+        self._reset_cue(track)
+
         if source is ShuffleSource.MIXED:
             source = choice((ShuffleSource.PRESETS, ShuffleSource.RANDOM))
 
@@ -476,10 +487,7 @@ class Rave:
         if self._shuffle_due(shuffle, track, dt):
             self.kick_wait = 0.0 if self.kick_wait is None else self.kick_wait + dt
             if kick or self.kick_wait >= timeout:
-                self.played = 0
-                self.kick_wait = None
-                self.last_track = track
-                next_show = self._next_look(source)
+                next_show = self.shuffle_now(source, track)
         else:
             self.kick_wait = None
 
