@@ -127,6 +127,12 @@ Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mt
 | Open Air | Outdoor Festival | Festival Flags | Monolith | Hypnotic | Midnight |
 | Stage Dive | Press Halls | Crowd Surfer | Monolith | Industrial | Amber |
 | Afterglow | The Void | Glow Sticks | Eclipse | Industrial | Acid Green |
+| Power Surge | Warehouse | Packed | LED Towers | Industrial | Inferno |
+| Full Beam | Press Halls | Hands Up | Blinder Banks | Hypnotic | Amber |
+
+Three stages turn the music's frequency bands into light. **LED Towers** fills the columns nearest the DJ with bass and sends the higher notes up the outer pairs. **LED Wall** draws a continuous ridge from bass on the left to treble on the right, framed by a truss and hanging speakers. **Blinder Banks** uses the same left-to-right order across two racks of lamps. The rows light from the bottom up and fade to a warm glow as each note dies away.
+
+The venue supplies the roof and balconies. Choose **Warehouse** for receding steel girders or **Press Halls** for suspended lighting rigs. Either works with every stage.
 
 The Pyramid stage works in any venue. In Outdoor Festival, the Sunset and Midnight palettes add a skyline, distant tents and flags that move with the music. Golden Hour puts the sun behind the hills. After Dark sweeps cyan and violet beams overhead. A strong kick after a quieter passage or at the start of a 16-beat phrase can launch fireworks, with at least eight seconds between displays.
 

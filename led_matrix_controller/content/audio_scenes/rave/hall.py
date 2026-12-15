@@ -216,8 +216,6 @@ _MONOLITH = (
     np.where((D < 6) & (Y >= 15) & (Y < 45), 156, 0).astype(np.float32)
     + _glow(0, 34, 11, 20) * 48
 )
-_WALL = (D < 20) & (Y >= 14) & (Y <= 40) & (X % 4 != 0) & (Y % 3 != 1)
-_COLUMN = (X[0] // 4 - 3).clip(0, 9).astype(np.intp)
 _BLINDERS = sum(
     (_glow(offset, 38, 3, 4) for offset in (3, 10, 17, 24)),
     start=np.zeros_like(D),
@@ -244,6 +242,110 @@ _BOOTH = (
     | ((Y == 38) & (D < 1))
     | ((Y >= 40) & (Y < 45) & (D > 7) & (D < 9))
 )
+
+
+# Give the quieter high frequencies enough range to light the outer fixtures.
+_GAIN = np.linspace(1, 1.7, 10, dtype=np.float32)
+
+# The screen sits inside a truss with a flown speaker stack at either end.
+_TRUSS = (
+    ((D < 25) & ((Y == 12) | (Y == 15)))
+    | ((D < 21) & (Y > 12) & (Y < 15) & ((X + Y) % 5 == 0))
+    | ((D >= 18) & (D < 20) & (Y >= 12) & (Y <= 42))
+    | ((D > 22) & (D < 23) & (Y >= 15) & (Y < 20))
+)
+_SPEAKERS = (D >= 21) & (D < 25) & (Y >= 20) & (Y < 31)
+_GRILLES = _SPEAKERS & (Y % 3 == 0)
+_SCREEN = (slice(17, 41), slice(14, 50))
+_WALL = _TRUSS | _SPEAKERS
+_WALL[16:42, 14:50] = True
+_BAND_X = np.linspace(15, 48, _GAIN.size)
+
+# Narrower faces and lower tops converge on the booth in the distance.
+_TOWER = np.searchsorted([9, 14, 20], D)
+_OFFSET = D - np.array([5, 9, 14, 20], np.float32)[_TOWER]
+_TOP = np.array([29, 24, 19, 14], np.float32)[_TOWER] - np.floor(_OFFSET * 0.48)
+_TOWERS = (D >= 5) & (D < 27) & (Y >= _TOP - 1) & (Y <= 42)
+_FACES = _TOWERS & (Y >= _TOP) & (Y <= 40) & (np.array([8, 13, 19, 25])[_TOWER] > D)
+_TOWER_HEIGHT = (41 - Y[_FACES]) / (41 - _TOP[_FACES])
+_TOWER_PAIR = _TOWER[_FACES]
+
+# Two banks of twelve lamps face slightly inwards. The outer lenses are closer.
+_BANKS = (D >= 7) & (D < 25) & (Y >= 24 - 0.34 * (D - 7)) & (Y <= 42)
+_LENS_X = (D[_BANKS] - 7) / 6
+_LENS_Y = (40.5 - Y[_BANKS]) * 4 / (17 + 2 * np.floor(_LENS_X))
+_LENS_R = np.hypot(_LENS_X % 1 - 0.5, _LENS_Y % 1 - 0.5)
+_LENS = np.clip(2.15 - _LENS_R * 4.75, 0, 1) * (_LENS_Y >= 0)
+_LAMP_ROW = np.floor(_LENS_Y).clip(0, 3)
+_LAMP_COL = np.where(
+    X[_BANKS] < 32,
+    2 - np.floor(_LENS_X),
+    3 + np.floor(_LENS_X),
+).astype(np.intp)
+
+EQUALISER_MASKS = {
+    Stage.LED_WALL: _WALL,
+    Stage.LED_TOWERS: _TOWERS,
+    Stage.BLINDER_BANKS: _BANKS,
+}
+_SPILL = _glow(15, 23, 14, 16) + 0.45 * _glow(0, 13, 22, 9)
+
+
+def _blinder_banks(
+    light: NDArray[np.float32],
+    levels: NDArray[np.float32],
+    peaks: NDArray[np.float32],
+) -> None:
+    """Light each bank from the floor up, leaving a warm filament on release.
+
+    Args:
+        light: Stage with the dark lamp housings in place.
+        levels: Band envelopes for the bright cores.
+        peaks: Slower falling peaks for the afterglow.
+    """
+    groups = [0, 1, 3, 5, 7, 9]
+    current = np.maximum.reduceat(levels, groups)[_LAMP_COL]
+    warmth = np.maximum.reduceat(peaks, groups)[_LAMP_COL]
+    flare = np.clip(4 * current - _LAMP_ROW, 0, 1)
+    ember = np.clip(4 * warmth - _LAMP_ROW, 0, 1)
+    light[_BANKS] += _LENS * (58 + 278 * flare + 56 * ember) + 18 * flare
+
+
+def _equaliser(
+    light: NDArray[np.float32],
+    stage: Stage,
+    motion: AudioMotion,
+    power: float,
+) -> None:
+    """Light the fixed structures from the live spectrum and backlight the DJ.
+
+    Args:
+        light: Venue and moving beams behind the stage.
+        stage: Spectrum-driven set fitted around the booth.
+        motion: Band envelopes and held peaks.
+        power: Fraction of the audio response to apply.
+    """
+    levels = np.array([band.level for band in motion.bands], np.float32)
+    peaks = np.array([band.peak for band in motion.bands], np.float32)
+    levels = np.minimum(1, (0.76 * levels + 0.24 * peaks) * _GAIN) * power
+    light += _SPILL * (42 + 73 * levels.mean()) + _STAGE * (60 + 92 * levels[0])
+    mask = EQUALISER_MASKS[stage]
+    light[mask] = 7 + 0.045 * light[mask]
+
+    if stage is Stage.LED_WALL:
+        # Interpolate across the ten bands so the screen shows one continuous ridge.
+        ridge = 38 - 20 * np.interp(X[_SCREEN][0], _BAND_X, levels)
+        depth = Y[_SCREEN] - ridge
+        bloom = 211 * np.exp(-abs(depth) / 3.5)
+        light[_SCREEN] += 16 + 92 * np.clip(1 + depth, 0, 1) + bloom
+        light[_GRILLES] += 34
+    elif stage is Stage.LED_TOWERS:
+        pairs = np.maximum.reduceat(levels, [0, 2, 4, 7])
+        edge = 0.18 + 0.82 * pairs[_TOWER_PAIR]
+        fill = np.clip((edge - _TOWER_HEIGHT) * 12 + 0.8, 0, 1)
+        light[_FACES] += 45 + fill * (55 + 201 * _TOWER_HEIGHT / edge)
+    else:
+        _blinder_banks(light, levels, np.minimum(1, peaks * _GAIN) * power)
 
 
 def _rig(
@@ -311,11 +413,8 @@ def _stage(
     elif stage is Stage.ECLIPSE:
         light += _ECLIPSE * (0.8 + 0.42 * bass)
         light[11.7 - 0.52 * bass > RADIUS] = 5
-    elif stage is Stage.LED_WALL:
-        levels = np.array([band.level for band in motion.bands], dtype=np.float32)
-        height = 3 + 23 * power * levels[_COLUMN]
-        light[_WALL] *= 0.58
-        light[_WALL & (40 - height < Y)] += 158
+    elif stage in EQUALISER_MASKS:
+        _equaliser(light, stage, motion, power)
     elif stage is Stage.GIANT_EYE:
         height = 5 + 5 * bass + 2 * motion.kick * power
         opening = abs(Y - 22) < height * (1 - (DX / 19) ** 2)
@@ -354,10 +453,15 @@ def illuminate(
 
     light *= hall.transmission
     light *= _FOG + 0.06 * np.sin(DX * 0.22 + Y * 0.4 + motion.flow)
-    light += _WINGS * (55 + 69 * power * motion.kick)
-
     lamps = 1 + np.sin(Y[:, 0] * 0.68 - motion.flow * 4)
-    light += hall.fixtures * (52 + lamps[:, None] * (32 + 66 * power * motion.treble))
+    wings = _WINGS * (55 + 69 * power * motion.kick)
+    fixtures = hall.fixtures * (52 + lamps[:, None] * (32 + 66 * power * motion.treble))
+    if (mask := EQUALISER_MASKS.get(stage)) is not None:
+        wings[mask] = 0
+        fixtures[mask] = 0
+
+    light += wings
+    light += fixtures
     light[_BOOTH] = 14
     light[41, 29:35:4] = 90 + 145 * power * motion.treble
     return light
