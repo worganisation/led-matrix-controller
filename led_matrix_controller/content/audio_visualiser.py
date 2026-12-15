@@ -422,6 +422,26 @@ class AudioVisualiser(DynamicContent):
             self._rave.minimum = self.rave_minimum_brightness
             self._rave.intensity = self.rave_beat_intensity
 
+    def shuffle_rave_now(self) -> None:
+        """Switch the active Rave scene immediately using the configured source."""
+        with self.rave_lock:
+            if not self.active or self.style is not AudioStyle.RAVE:
+                return
+
+            look = self._rave.shuffle_now(self.rave_shuffle_source, self._current_track())
+            self._publish_shuffle(look)
+
+    def _publish_shuffle(self, look: Look) -> None:
+        """Install a manual or automatic shuffle and report it under the Rave lock.
+
+        Args:
+            look: Selected show to retain and display.
+        """
+        self._apply_look(look)
+        preset = self.settings["rave_preset"]
+        preset.publish_state()
+        preset.matrix.publish_attributes()
+
     def _advance_scene(
         self,
         style: AudioStyle,
@@ -452,12 +472,8 @@ class AudioVisualiser(DynamicContent):
                 source=self.rave_shuffle_source,
                 timeout=self.rave_shuffle_timeout,
             )
-            if look is None:
-                return
-
-            self._apply_look(look)
-            self.settings["rave_preset"].publish_state()
-            self.settings["rave_preset"].matrix.publish_attributes()
+            if look is not None:
+                self._publish_shuffle(look)
 
     def _render_scene(self, style: AudioStyle) -> NDArray[np.int_]:
         """Snapshot the controls so edits can proceed while the frame is drawn.
