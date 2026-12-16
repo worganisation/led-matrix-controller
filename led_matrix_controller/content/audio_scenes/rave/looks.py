@@ -53,6 +53,8 @@ class Stage(StrEnum):
     MONOLITH = auto()
     ECLIPSE = auto()
     LED_WALL = auto()
+    LED_TOWERS = auto()
+    BLINDER_BANKS = auto()
     GIANT_EYE = auto()
     DJ_BOOTH = auto()
     PYRAMID = auto()
@@ -107,6 +109,8 @@ class Preset(StrEnum):
     OPEN_AIR = auto()
     STAGE_DIVE = auto()
     AFTERGLOW = auto()
+    POWER_SURGE = auto()
+    FULL_BEAM = auto()
     RANDOM = auto()
     CUSTOM = auto()
 
@@ -326,6 +330,20 @@ PRESETS: Final = {
         Stage.ECLIPSE,
         Lighting.INDUSTRIAL,
         Palette.ACID_GREEN,
+    ),
+    Preset.POWER_SURGE: Look(
+        Venue.WAREHOUSE,
+        Crowd.PACKED,
+        Stage.LED_TOWERS,
+        Lighting.INDUSTRIAL,
+        Palette.INFERNO,
+    ),
+    Preset.FULL_BEAM: Look(
+        Venue.PRESS_HALLS,
+        Crowd.HANDS_UP,
+        Stage.BLINDER_BANKS,
+        Lighting.HYPNOTIC,
+        Palette.AMBER,
     ),
 }
 

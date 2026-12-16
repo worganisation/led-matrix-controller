@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from PIL import Image, ImageDraw
 
-from .hall import D, X, Y
+from .hall import EQUALISER_MASKS, D, X, Y
 from .looks import Lighting, Palette, Stage
 
 if TYPE_CHECKING:
@@ -143,6 +143,9 @@ def _pyramid() -> NDArray[np.uint8]:
 _PYRAMID = _pyramid()
 _STAGE = _PYRAMID != 0
 _SKYLINE = np.maximum((12 - Y) / 7, (D - 14) / 8).clip(0, 1)[..., None]
+_STAGE_SKYLINES = {
+    stage: _SKYLINE * ~mask[..., None] for stage, mask in EQUALISER_MASKS.items()
+}
 _HAZE = sum(
     (np.exp(-((D - x) ** 2 / 14 + (Y - 36) ** 2 / 32)) for x in (8.5, 15.5)),
     start=np.zeros_like(X),
@@ -299,7 +302,7 @@ def paint_festival(
         if pyramid:
             rgb[:] = sky
         else:
-            rgb += (sky - rgb) * _SKYLINE
+            rgb += (sky - rgb) * _STAGE_SKYLINES.get(look.stage, _SKYLINE)
 
         _searchlights(rgb, motion, rig, power, night=night)
         if night:

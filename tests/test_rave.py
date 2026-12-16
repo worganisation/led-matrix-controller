@@ -76,10 +76,13 @@ def test_recall_edit_and_replay(
     }
     preset = configs["mtrxpi_audio_visualiser_rave_preset"]
     assert preset["retain"] is False
-    assert configs["mtrxpi_audio_visualiser_rave_stage"]["retain"]
-    assert configs["mtrxpi_audio_visualiser_rave_crowd"]["options"] == [
-        crowd.value.replace("_", " ").title() for crowd in Crowd
-    ]
+
+    for part, choices in (("crowd", Crowd), ("stage", Stage)):
+        config = configs[f"mtrxpi_audio_visualiser_rave_{part}"]
+        assert config["retain"]
+        assert config["options"] == [
+            choice.value.replace("_", " ").title() for choice in choices
+        ]
 
     settings = visualiser.settings
     settings["rave_minimum_brightness"].on_message(13)
@@ -736,20 +739,53 @@ def test_after_dark_fireworks() -> None:
     np.testing.assert_array_equal(render_rave(motion, desk), burst)
 
 
-def test_wall_separates_low_and_high_notes() -> None:
-    """Move a lit column across the stage by changing only the input frequency."""
-    rave = Rave(PRESETS[Preset.SUB_ZERO], minimum=100)
-    frames = []
+@pytest.mark.parametrize("stage", [Stage.LED_TOWERS, Stage.LED_WALL, Stage.BLINDER_BANKS])
+def test_stage_separates_low_and_high_notes(stage: Stage) -> None:
+    """Isolate the spectrum from the kick, moving lights and overall exposure.
+
+    Args:
+        stage: Fixtures responding to individual frequency bands.
+    """
+    look = PRESETS[Preset.SUB_ZERO]._replace(stage=stage, lighting=Lighting.BLACKOUT)
+    rave = Rave(look, minimum=100)
+    quiet = render_rave(AudioMotion(), rave)[:41, :, :3]
+
+    highlights = []
     for hz in (75, 12000):
         motion = AudioMotion()
         magnitudes = np.zeros(883)
         magnitudes[hz // 25] = 1
         motion.advance(magnitudes, 25, 0.15)
-        frames.append(render_rave(motion, rave))
 
-    low, high = frames
-    assert low[16:27, 13:16, :3].mean() > high[16:27, 13:16, :3].mean()
-    assert high[16:27, 49:52, :3].mean() > low[16:27, 49:52, :3].mean()
+        lit = render_rave(AudioMotion(bands=motion.bands), rave)[:41, :, :3]
+        highlights.append(np.maximum(lit - quiet, 0))
+
+    low, high = highlights
+    if stage is Stage.LED_TOWERS:
+        assert low[:, 20:44].mean() > high[:, 20:44].mean()
+        assert high[:, :20].mean() > low[:, :20].mean()
+        assert high[:, 44:].mean() > low[:, 44:].mean()
+    else:
+        assert low[:, :32].mean() > high[:, :32].mean()
+        assert high[:, 32:].mean() > low[:, 32:].mean()
+
+
+def test_blinders_cool_after_a_hit() -> None:
+    """Let the bright lamp cores fade before the warm afterglow dies away."""
+    look = PRESETS[Preset.FULL_BEAM]._replace(lighting=Lighting.BLACKOUT)
+    rave = Rave(look, minimum=100)
+    motion = AudioMotion()
+    spectrum = np.zeros(883)
+    spectrum[3] = 1
+    brightness = []
+    for dt in (0.04, 0.2, 0.8):
+        motion.advance(spectrum, 25, dt)
+        spectrum.fill(0)
+        frame = render_rave(AudioMotion(bands=motion.bands), rave)
+        brightness.append(frame[18:41, :20, :3].mean())
+
+    hot, cooling, idle = brightness
+    assert hot > cooling > idle
 
 
 def test_crowd_silhouettes(visualiser: AudioVisualiser) -> None:
