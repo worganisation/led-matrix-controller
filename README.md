@@ -220,7 +220,7 @@ A visualisation of a number of sorting algorithms.
 Choose **Current Print View** (`select.mtrxpi_current_print_view`) on the MtrxPi device in Home Assistant. Both views use the current job’s verified G-code. Switching views reuses the cached model and preserves the print’s progress. Pausing freezes either view. A new print, cancellation, failure or printer disconnect clears the scene.
 
 - **Live Print Bed** (default) builds the part on a 64×64 gridded bed. The amber strip tracks the fraction of G-code read. The carriage moves along the X rail, the plate carries the part in Y and the rail rises with the deposited layer. A matching `PrintDone` event and final job report park the head, turn the strip green and show the finished part rotating in place for two turns.
-- **Spinning Model** shows the complete part on black, turning once every four seconds throughout the print and the brief completion display. Switching back to **Live Print Bed** shows the latest confirmed build stage.
+- **Spinning Model** shows the complete part against a transparent background, turning once every four seconds throughout the print and the brief completion display. Switching back to **Live Print Bed** shows the latest confirmed build stage.
 
 Direct MQTT clients can publish the retained JSON string `"live_print_bed"` or `"spinning_model"` to `/mtrxpi/current-print/parameter/view`. Read the effective choice from `/mtrxpi/current-print/parameter/view/state`.
 

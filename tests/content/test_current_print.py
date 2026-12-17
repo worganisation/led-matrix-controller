@@ -179,7 +179,8 @@ def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
     assert np.array_equal(early[0][26, 22], empty[0][26, 22])
     assert tuple(late[0][26, 22, :3]) == colour
     assert tuple(small[0][36, 28, :3]) == colour
-    assert tuple(small[0][0, 0]) == (0, 0, 0, 255)
+    assert tuple(late[0][0, 0]) == (0, 0, 0, 0)
+    assert tuple(small[0][0, 0]) == (0, 0, 0, 0)
 
 
 def test_toolpath_follows_axes_at_constant_layer_height() -> None:
@@ -465,7 +466,8 @@ def test_spinning_model_follows_the_verified_run(
     playback = preview._playback
     assert playback is not None
     assert tuple(playback.frames[0][21, 21]) == (255, 0, 0, 255)
-    assert tuple(playback.frames[0][10, 10]) == (0, 0, 0, 255)
+    assert tuple(playback.frames[0][21, 42]) == (0, 0, 0, 0)
+    assert tuple(playback.frames[0][10, 10]) == (0, 0, 0, 0)
 
     preview.receive({**lease, "phase": "finished", "position": 100})
     if refresh := preview._refresh:
