@@ -185,6 +185,21 @@ It can also display a plant growth simulation, where the plants grow according t
 | `plant_decay_propagation_speed` | The speed at which a plant decays, in ticks |
 | `leaf_growth_chance` | The chance of a leaf growing in a valid location on any given tick, between 0 and 100 |
 
+### Autonomous cellular automata
+
+These scenes occupy the whole 64×64 panel. Preview one locally with `make preview SCENE=ant-colony` and open [the desktop emulator](http://localhost:8888). The preview runs with MQTT disconnected. Substitute any queue ID in the table.
+
+| Queue ID | What to watch for |
+| --- | --- |
+| `ant-colony` | White scouts leave the pink nest on two fixed circuits. Gold carriers leave amber trails. Recent deliveries bias the next departure until a green food source runs dry and its trail fades. Empty sources replenish. |
+| `foraging-ants` | Free-roaming workers choose their next step using their heading, nearby food and scent. The workers are individual agents. A cellular field spreads and evaporates the scent they leave on the way home. |
+| `reversible-gas` | A W, ant, heart, house or moth scatters in alternating 2×2 blocks. Applying the same local transformations in reverse partition order reconstructs every pixel. |
+| `cyclic-territories` | Turquoise consumes purple, amber consumes turquoise and purple consumes amber. A cell changes colour when at least three of its eight neighbours are predators. |
+| `bioluminescent-coral` | Blue branches grow into empty space next to exactly one living neighbour. White flashes race through connected tissue. Violet branches cool and clear space for fresh growth. |
+| `pixel-replicator` | Each cell lights when an odd number of its four cardinal neighbours are lit. Four copies separate, collide across the wrapping edges at step 32 and give way to the next motif. |
+| `mycelium` | Green growth records the first route into each maze cell. Nutrient pulses retrace those links, leaving the shortest routes in gold. The unused branches fade and a fresh maze grows. |
+
+On MtrxPi, publish `{"id":"ant-colony","priority":3}` to `/mtrxpi/matrix/queue-content`. An alert with a lower priority number pauses the simulation. Playback resumes on the same frame. Publish `{"id":"ant-colony","priority":null}` to stop it before selecting a different scene. Requeuing a cancelled scene starts a fresh round.
 
 ### Snake
 
