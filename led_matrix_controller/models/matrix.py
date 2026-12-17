@@ -807,6 +807,7 @@ class Matrix:
                     c.id == "print-progress",
                     c.id == "raining-grid",
                     not c.IS_OPAQUE,
+                    c.id != "current-print",
                     -c.priority,
                 ),
             ),

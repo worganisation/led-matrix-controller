@@ -20,7 +20,6 @@ if TYPE_CHECKING:
 PARK_FRAMES = 10
 AMBER = (252, 160, 55)
 GREEN = (46, 238, 166)
-BACKGROUND = (2, 3, 5)
 POST = 1.14
 
 Rail = tuple[tuple[int, int], tuple[int, int]]
@@ -77,7 +76,7 @@ def base(view: Projection, fraction: float, *, finished: bool) -> Image.Image:
     Returns:
         Stationary RGB background.
     """
-    image = Image.new("RGB", (64, 64), BACKGROUND)
+    image = Image.new("RGB", (64, 64))
     draw = ImageDraw.Draw(image)
     for side in (-0.87, 0.87):
         ends = [view.point(x, side, -5) for x in (-1, 1)]
@@ -252,18 +251,21 @@ def fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
         size: Percentage of the panel to fill.
 
     Returns:
-        Opaque panel pixels.
+        Panel pixels with unlit areas transparent.
     """
     side = round(64 * size / 100)
     offset = (64 - side) // 2
 
-    canvas = Image.new("RGBA", (64, 64), "black")
+    canvas = Image.new("RGBA", (64, 64))
     canvas.paste(
         ImageOps.pad(image, (side, side), method=Image.Resampling.LANCZOS),
         (offset, offset),
     )
 
-    return np.array(canvas)
+    pixels = np.array(canvas)
+    pixels[~pixels[:, :, :3].any(axis=-1)] = 0
+
+    return pixels
 
 
 def load_orbit(directory: Path) -> NDArray[np.uint8]:
@@ -291,7 +293,7 @@ def spinning_frames(
     colour: tuple[int, int, int],
     size: int,
 ) -> tuple[NDArray[np.uint8], ...]:
-    """Centre the whole model on black with a fixed scale across all angles.
+    """Centre the whole model with a fixed scale across all angles.
 
     Args:
         directory: Current print's assets.
@@ -299,7 +301,7 @@ def spinning_frames(
         size: Percentage of the panel to fill.
 
     Returns:
-        Opaque frames for one full rotation.
+        Compositable frames for one full rotation.
 
     Raises:
         OSError: The model is missing.

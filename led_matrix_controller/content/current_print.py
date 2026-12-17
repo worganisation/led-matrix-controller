@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum, auto
 from threading import RLock, Timer
 from time import monotonic, time
-from typing import TYPE_CHECKING, Annotated, ClassVar, Literal
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import numpy as np
 from content.base import GridView, StopType
@@ -122,7 +122,6 @@ class Playback:
 class CurrentPrint(DynamicContent):
     """Show the live bed or the complete model of the currently confirmed print."""
 
-    IS_OPAQUE: ClassVar[bool] = True
     view: Annotated[
         PrintView,
         ParameterSetting(icon="mdi:printer-3d", invoke_settings_callback=True),
