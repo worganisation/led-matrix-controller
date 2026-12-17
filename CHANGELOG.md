@@ -2,6 +2,45 @@
 
 <!-- version list -->
 
+## v1.18.0 (2026-12-17)
+
+### Bug Fixes
+
+- Keep empty Current Print pixels unlit
+  ([#606](https://github.com/worganisation/led-matrix-controller/pull/606),
+  [`404108f`](https://github.com/worganisation/led-matrix-controller/commit/404108f1dc45d102b86c9e2411f3c2e8095be5d3))
+
+### Chores
+
+- **deps**: Update dependency pytest-codspeed to >=5.1.0,<5.2.0
+  ([#601](https://github.com/worganisation/led-matrix-controller/pull/601),
+  [`1875c11`](https://github.com/worganisation/led-matrix-controller/commit/1875c116dc70635db2acad53e5c5d0426c0bb7a2))
+
+### Documentation
+
+- Show how to design and preview audio scenes at 64x64
+  ([#602](https://github.com/worganisation/led-matrix-controller/pull/602),
+  [`39ddd28`](https://github.com/worganisation/led-matrix-controller/commit/39ddd285da90b600103444b52e990591814cab83))
+
+### Features
+
+- Add a Shuffle now button for Rave in Home Assistant
+  ([#603](https://github.com/worganisation/led-matrix-controller/pull/603),
+  [`c209f87`](https://github.com/worganisation/led-matrix-controller/commit/c209f8784f9a567d7c78fbcafe06353255df4f8c))
+
+- Build the Rave equaliser into towers, a video wall and blinder banks
+  ([#605](https://github.com/worganisation/led-matrix-controller/pull/605),
+  [`8cdf5b3`](https://github.com/worganisation/led-matrix-controller/commit/8cdf5b316b818d670687116ae7193b71e26988cc))
+
+- Keep a crowd in every Rave show and add four audience styles
+  ([#600](https://github.com/worganisation/led-matrix-controller/pull/600),
+  [`71ff1c0`](https://github.com/worganisation/led-matrix-controller/commit/71ff1c071cefd038126bc84749afa6ab337d08d0))
+
+- Switch clock layouts automatically for Rave and Godzilla vs Kong
+  ([#599](https://github.com/worganisation/led-matrix-controller/pull/599),
+  [`860884b`](https://github.com/worganisation/led-matrix-controller/commit/860884b151577b489a33290b789893aaedaa379f))
+
+
 ## v1.17.0 (2026-12-14)
 
 ### Features
