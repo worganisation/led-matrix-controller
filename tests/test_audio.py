@@ -15,6 +15,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 import pytest
 from content import Clock, Combination, GifViewer
+from content import bass_jelly as jelly_scene
 from content.audio_motion import AudioMotion
 from content.audio_scenes import render_scene
 from content.audio_scenes.dancers import load_dance_sheet
@@ -348,6 +349,28 @@ def test_peak_telemetry_matches_spectrum_gain(processor_module: ModuleType) -> N
     quieter = processor.normalise_magnitudes(tone // 2)
     assert peak == pytest.approx(np.abs(np.fft.rfft(tone))[10])
     assert quieter[10] == pytest.approx(0.5, abs=0.001)
+
+
+@pytest.mark.parametrize(("x", "y"), [(8, 11), (55, 11), (32, 18), (34, 56)])
+def test_jelly_glow_at_panel_edges(x: int, y: int) -> None:
+    """Match the full radial blend even when the panel clips the glow.
+
+    Args:
+        x: Bell centre column.
+        y: Bell rim row.
+    """
+    jelly = jelly_scene._PINK
+    rgb = np.full((64, 64, 3), 19, dtype=np.int_)
+    motion = AudioMotion(bass=0.5)
+    jelly._glow(rgb, motion, x, y, wide=14)
+
+    rows, cols = np.ogrid[:64, :64]
+    distance_sq = (cols - x) ** 2 + (rows - y + 2) ** 2
+    light = (0.22 + 0.26 * motion.bass) * np.maximum(
+        0, 1 - distance_sq / (14 * 1.7) ** 2,
+    ) ** 2
+    expected = (19 + (jelly.colour - 19) * light[..., None]).astype(np.int_)
+    np.testing.assert_array_equal(rgb, expected)
 
 
 def test_jelly_kick_sustain_and_release(processor_module: ModuleType) -> None:
