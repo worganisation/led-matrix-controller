@@ -319,7 +319,7 @@ wheels = [
 
 [[package]]
 name = "led-matrix-controller"
-version = "1.18.0"
+version = "1.18.1"
 source = { virtual = "." }
 default-groups = ["dev", "test"]
 dependencies = [

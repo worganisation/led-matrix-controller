@@ -2,6 +2,15 @@
 
 <!-- version list -->
 
+## v1.18.1 (2026-12-19)
+
+### Bug Fixes
+
+- Draw the left printer upright behind the live print
+  ([#607](https://github.com/worganisation/led-matrix-controller/pull/607),
+  [`1c00b04`](https://github.com/worganisation/led-matrix-controller/commit/1c00b04c6a3114d8a1fc8628b4a99aed7a54bb3f))
+
+
 ## v1.18.0 (2026-12-17)
 
 ### Bug Fixes
