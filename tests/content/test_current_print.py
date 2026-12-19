@@ -15,6 +15,7 @@ from content.current_print import CurrentPrint
 from content.print_progress import PrintProgress
 from content.raining_grid import State
 from models.matrix import Matrix
+from PIL import Image
 from print_preview import bed
 from print_preview.bed import AMBER, GREEN, POST, prepare_frames
 from print_preview.protocol import ACTIVE_POLL
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from numpy.typing import NDArray
-    from PIL.Image import Image
     from print_preview.timeline import Timeline
 
 
@@ -181,6 +181,28 @@ def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
     assert tuple(small[0][36, 28, :3]) == colour
     assert tuple(late[0][0, 0]) == (0, 0, 0, 0)
     assert tuple(small[0][0, 0]) == (0, 0, 0, 0)
+
+
+def test_print_passes_in_front_of_only_the_left_upright() -> None:
+    """Check both posts, the horizontal beams and the nozzle as the frame fades."""
+    view = Projection(40, 18, 4, 8, -10)
+    plate = bed.plate(view)
+    pose = bed.project(view, (-0.65, 0.625, 2))
+    model = Image.new("RGBA", (64, 64))
+    empty = bed.scene(view, plate, model, pose, 1)
+
+    model.paste((*current_print.MINT, 255), (15, 0, 59, 38))
+    live = bed.scene(view, plate, model, pose, 1)
+    fading = bed.scene(view, plate, model, pose, 1, fade=0.5)
+    parked = bed.scene(view, plate, model, pose, 1, fade=1)
+
+    left, right = pose.rail
+    assert live.getpixel((left[0], 30)) == current_print.MINT
+    for point in ((right[0], 30), (32, 8), (32, 32), left, right, pose.tip):
+        assert live.getpixel(point) == empty.getpixel(point)
+        assert parked.getpixel(point) == current_print.MINT
+
+    assert fading == Image.blend(live, parked, 0.5)
 
 
 def test_toolpath_follows_axes_at_constant_layer_height() -> None:
@@ -631,7 +653,7 @@ def test_slow_window_advances_then_catches_up(
     entered, release, catch_up = Event(), Event(), Event()
     fit = bed.fit
 
-    def delayed_fit(image: Image, size: int) -> NDArray[np.uint8]:
+    def delayed_fit(image: Image.Image, size: int) -> NDArray[np.uint8]:
         """Hold the window until two more position reports have arrived.
 
         Args:

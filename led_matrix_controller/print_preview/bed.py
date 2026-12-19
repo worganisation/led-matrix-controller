@@ -21,6 +21,8 @@ PARK_FRAMES = 10
 AMBER = (252, 160, 55)
 GREEN = (46, 238, 166)
 POST = 1.14
+POST_FACE = "#516782"
+POST_EDGE = "#21364a"
 
 Rail = tuple[tuple[int, int], tuple[int, int]]
 
@@ -97,26 +99,41 @@ def base(view: Projection, fraction: float, *, finished: bool) -> Image.Image:
     return image
 
 
-def gantry(draw: ImageDraw.ImageDraw, view: Projection, ends: Rail) -> None:
-    """Mount the X rail on fixed uprights at the current layer height.
+def upright(draw: ImageDraw.ImageDraw, view: Projection, side: float) -> tuple[int, int]:
+    """Draw a fixed post and its foot at the given side of the bed.
 
     Args:
         draw: Scene drawing surface.
         view: Projection shared with the bed.
-        ends: Projected left and right ends of the carriage rail.
+        side: Signed distance from the centre in half-bed widths.
+
+    Returns:
+        Attachment point for the top beam.
     """
     top = view.base - POST * view.xy - 3
-    beam = [view.point(side, 0, top) for side in (-POST, POST)]
+    x, y = view.point(side, 0, top)
+    foot = view.point(side, 0, -3)[1]
+    draw.rectangle((x - 1, foot - 1, x + 1, foot + 1), "#384c62")
+    draw.line((x, y + 2, x, foot), POST_FACE)
+    draw.line((x + 1, y + 2, x + 1, foot), POST_EDGE)
+
+    return x, y
+
+
+def gantry(draw: ImageDraw.ImageDraw, beam: Rail, ends: Rail) -> None:
+    """Draw the top beam and carriage rail in front of the print.
+
+    Args:
+        draw: Scene drawing surface.
+        beam: Attachment points at the tops of the uprights.
+        ends: Projected left and right ends of the carriage rail.
+    """
     draw.line(beam, "#26394c", width=2)
     draw.line([(x, y - 1) for x, y in beam], "#42566c")
-
-    for side in (-POST, POST):
-        x, y = view.point(side, 0, top)
-        foot = view.point(side, 0, -3)[1]
-        draw.rectangle((x - 1, foot - 1, x + 1, foot + 1), "#384c62")
-        draw.line((x, y, x, foot), "#516782")
-        draw.line((x + 1, y, x + 1, foot), "#21364a")
+    for x, y in beam:
         draw.line((x, y, x + 1, y), "#8ba4b9")
+        draw.point((x, y + 1), POST_FACE)
+        draw.point((x + 1, y + 1), POST_EDGE)
 
     draw.line([(x, y + 1) for x, y in ends], "#27384d")
     draw.line(ends, "#8297ad")
@@ -185,7 +202,7 @@ def scene(
     finished: bool = False,
     fade: float = 0,
 ) -> Image.Image:
-    """Move the plate with the part beneath a carriage constrained to X and Z.
+    """Draw the part in front of the left post and behind the rest of the frame.
 
     Args:
         view: Projection from the print worker.
@@ -201,13 +218,19 @@ def scene(
     """
     image = base(view, fraction, finished=finished)
     image.paste(bed, pose.slide, bed)
-    image.paste(model, pose.slide, model)
-    if fade == 1:
-        return image
 
-    clear = image.copy() if fade else None
+    clear = None
+    if fade:
+        clear = image if fade == 1 else image.copy()
+        clear.paste(model, pose.slide, model)
+        if fade == 1:
+            return clear
+
     draw = ImageDraw.Draw(image)
-    gantry(draw, view, pose.rail)
+    left = upright(draw, view, -POST)
+    image.paste(model, pose.slide, model)
+    right = upright(draw, view, POST)
+    gantry(draw, (left, right), pose.rail)
     nozzle(draw, pose.tip)
 
     return Image.blend(image, clear, fade) if clear else image
