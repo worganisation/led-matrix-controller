@@ -185,7 +185,7 @@ def scene(
     finished: bool = False,
     fade: float = 0,
 ) -> Image.Image:
-    """Move the plate with the part beneath a carriage constrained to X and Z.
+    """Move the plate and draw the part between the gantry and the nozzle.
 
     Args:
         view: Projection from the print worker.
@@ -201,16 +201,21 @@ def scene(
     """
     image = base(view, fraction, finished=finished)
     image.paste(bed, pose.slide, bed)
+
+    clear = image.copy() if 0 < fade < 1 else None
+    draw = ImageDraw.Draw(image) if fade < 1 else None
+    if draw:
+        gantry(draw, view, pose.rail)
+
     image.paste(model, pose.slide, model)
-    if fade == 1:
+    if draw:
+        nozzle(draw, pose.tip)
+
+    if clear is None:
         return image
 
-    clear = image.copy() if fade else None
-    draw = ImageDraw.Draw(image)
-    gantry(draw, view, pose.rail)
-    nozzle(draw, pose.tip)
-
-    return Image.blend(image, clear, fade) if clear else image
+    clear.paste(model, pose.slide, model)
+    return Image.blend(image, clear, fade)
 
 
 def filament_palette(colour: tuple[int, int, int]) -> NDArray[np.uint8]:
