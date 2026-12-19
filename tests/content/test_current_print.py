@@ -183,21 +183,25 @@ def test_file_position_selects_only_deposited_geometry(tmp_path: Path) -> None:
     assert tuple(small[0][0, 0]) == (0, 0, 0, 0)
 
 
-def test_filament_covers_the_frame_but_stays_under_the_nozzle() -> None:
-    """Keep a moving part visible across the left upright and rail during parking."""
+def test_print_passes_in_front_of_only_the_left_upright() -> None:
+    """Check both posts, the horizontal beams and the nozzle as the frame fades."""
     view = Projection(40, 18, 4, 8, -10)
     plate = bed.plate(view)
     pose = bed.project(view, (-0.65, 0.625, 2))
     model = Image.new("RGBA", (64, 64))
-    model.paste((*current_print.MINT, 255), (16, 20, 32, 38))
+    empty = bed.scene(view, plate, model, pose, 1)
 
+    model.paste((*current_print.MINT, 255), (15, 0, 59, 38))
     live = bed.scene(view, plate, model, pose, 1)
     fading = bed.scene(view, plate, model, pose, 1, fade=0.5)
     parked = bed.scene(view, plate, model, pose, 1, fade=1)
 
-    assert np.all(np.asarray(live)[26:44, 11:17] == current_print.MINT)
-    assert live.getpixel(pose.tip) == (255, 246, 200)
-    assert parked.getpixel(pose.tip) == current_print.MINT
+    left, right = pose.rail
+    assert live.getpixel((left[0], 30)) == current_print.MINT
+    for point in ((right[0], 30), (32, 8), (32, 32), left, right, pose.tip):
+        assert live.getpixel(point) == empty.getpixel(point)
+        assert parked.getpixel(point) == current_print.MINT
+
     assert fading == Image.blend(live, parked, 0.5)
 
 
