@@ -162,7 +162,7 @@ For MQTT, publish a **non-retained** JSON string such as `"the_ritual"` or `"ran
 
 A cellular automata that simulates the current rainfall. My Home Assistant instance sends messages to the Pi via MQTT to update the rain chance parameter.
 
-It can also display a plant growth simulation, where the plants grow according to a Home Assistant-controlled configuration and decay back to nothing when the rain drops below a given threshold.
+Plants grow according to the Home Assistant settings and decay gradually as the rain eases. Press **Remove** while the rain target is above zero to stop new drops and wilt the plants from the top down in about a second. This leaves the rain and plant settings intact. A later rainfall update can queue the grid again.
 
 | ![Raining Grid](./readme/raining-grid.gif) |
 |--------------------------------------------|
