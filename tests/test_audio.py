@@ -751,7 +751,7 @@ def test_rain_over_audio(
 
     matrix.current_content = matrix._get_next_content()[0]
     assert matrix.current_content is combination
-    assert combination.content_ids == (audio.id, rain.id)
+    assert list(combination.content_ids) == [audio.id, rain.id]
 
     fft_size = style.fft_size(audio.chunk_size, audio.sample_rate)
     frames.write(np.full(fft_size // 2 + 1, 0.5), fft_size, audio.sample_rate)
@@ -767,7 +767,7 @@ def test_rain_over_audio(
 
         matrix.request_content({"id": clock.id, "priority": 15})
         next(animation)
-        assert combination.content_ids == (audio.id, clock.id, rain.id)
+        assert list(combination.content_ids) == [audio.id, clock.id, rain.id]
         assert clock.active
 
         matrix.request_content({"id": rain.id, "priority": None})
@@ -776,7 +776,7 @@ def test_rain_over_audio(
             if rain.id not in combination.content_ids:
                 break
 
-        assert combination.content_ids == (audio.id, clock.id)
+        assert list(combination.content_ids) == [audio.id, clock.id]
         assert audio.active
         assert audio.style is style
 
