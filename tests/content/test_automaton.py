@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from itertools import islice
 from queue import Queue
 from threading import Event
@@ -64,7 +65,11 @@ def test_scheduler_preserves_rule_cadence(grid: RainingGrid) -> None:
 
 
 def test_full_queue_worker_stops(grid: RainingGrid) -> None:
-    """A producer with a full queue can stop without a consumer draining it."""
+    """A producer with a full queue can stop without a consumer draining it.
+
+    Args:
+        grid: Rain simulation with a manually driven worker.
+    """
     generated = Event()
     produced = 0
 
@@ -89,6 +94,7 @@ def test_full_queue_worker_stops(grid: RainingGrid) -> None:
             ),
         ),
     )
+    grid.active = True
     grid._start_rules_thread()
     assert generated.wait(timeout=1)
     grid._stop_rules_thread()
@@ -109,6 +115,42 @@ def test_worker_exception_reaches_renderer(grid: RainingGrid) -> None:
 
     assert isinstance(error.value.__cause__, ValueError)
     assert not grid._rules_thread.is_alive()
+
+
+def test_switch_clears_buffered_plants_and_keeps_rain_falling(grid: RainingGrid) -> None:
+    """Resume at the displayed drop and grow fresh plants only when enabled.
+
+    Args:
+        grid: Rain simulation with the real frame producer.
+    """
+    grid.pixels[-4:, 3] = State.MATURE_PLANT.state
+    grid.pixels[-5, 3] = State.GROWABLE_PLANT.state
+    grid.pixels[-3, 4] = State.LEAF_1.state
+    grid.pixels[1, 7] = State.RAINDROP.state
+    grid.plant_count = 1
+    grid.plant_growth_chance = 1
+
+    with closing(iter(grid)) as frames:
+        next(frames)
+        assert grid.pixels[-1, 3] == State.MATURE_PLANT.state
+        assert grid.pixels[2, 7] == State.RAINDROP.state
+
+        grid.settings["plants_enabled"].value = False
+        next(frames)
+        assert grid.pixels[3, 7] == State.RAINDROP.state
+        assert (grid.pixels < State.GROWABLE_PLANT.state).all()
+        assert grid.plant_count == 0
+        assert not grid.durations.any()
+
+    grid.pixels[-2, 8] = State.SPLASHDROP.state
+    grid._apply_rules(grid.pixels, grid.splash_speed)
+    assert grid.pixels[-1, 8] == State.SPLASHDROP.state
+
+    grid.settings["plants_enabled"].value = True
+    grid.pixels[-2, 8] = State.SPLASHDROP.state
+    grid.pixels[-1, 8] = State.NULL.state
+    grid._apply_rules(grid.pixels, 2 * grid.splash_speed)
+    assert grid.pixels[-1, 8] == State.GROWABLE_PLANT.state
 
 
 def test_remove_wilts_plants_and_drains_rain(grid: RainingGrid) -> None:
