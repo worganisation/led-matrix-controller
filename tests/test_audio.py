@@ -14,7 +14,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 import pytest
-from content import Clock, Combination, GifViewer
+from content import Clock, Combination, GifViewer, RainingGrid
 from content.audio_motion import AudioMotion
 from content.audio_scenes import render_scene
 from content.audio_scenes.dancers import load_dance_sheet
@@ -23,11 +23,15 @@ from content.audio_scenes.rave.looks import Rave
 from content.audio_visualiser import AudioVisualiser
 from content.base import StopType
 from content.bass_jelly import bass_jelly
+from content.current_print import CurrentPrint
+from content.print_progress import PrintProgress
+from content.raining_grid import State
 from content.setting import ParameterSetting
+from main import main
 from models.matrix import Matrix
 from paho.mqtt.client import MQTTMessage
 from scipy.fft import rfftfreq
-from utils import helpers
+from utils import const, helpers
 from utils.helpers import AudioStyle
 from utils.mqtt import MqttClient
 
@@ -697,6 +701,86 @@ def test_missed_read_holds_briefly_then_expires(
         clock.monotonic.return_value += 0.1
         next(animation)
         assert not visualiser.get_content().any()
+
+
+@pytest.mark.parametrize(
+    ("style", "rain_first"),
+    [(AudioStyle.SPECTRUM, False), (AudioStyle.RAVE, True)],
+)
+def test_rain_over_audio(
+    frames: helpers.AudioFrameBuffer,
+    monkeypatch: pytest.MonkeyPatch,
+    mqtt_client: MqttClient,
+    style: AudioStyle,
+    rain_first: bool,
+) -> None:
+    """Compose rain over audio in either queue order using the controller's scheduler.
+
+    Args:
+        frames: Isolated audio transport.
+        monkeypatch: Disconnect the hardware and advance the controller manually.
+        mqtt_client: Disconnected broker client.
+        style: Audio background to render.
+        rain_first: Put rain first in the equal-priority queue.
+    """
+    monkeypatch.setattr("content.base._CONTENT_STORE", {})
+    monkeypatch.setattr(
+        "models.matrix.mtrx.RGBMatrix",
+        Mock(return_value=Mock(width=64, height=64)),
+    )
+    monkeypatch.setattr(Matrix, "_start_content_thread", Mock())
+    monkeypatch.setattr(ParameterSetting, "_MQTT_CLIENT", mqtt_client, raising=False)
+    monkeypatch.setattr("main.MqttClient", Mock(return_value=mqtt_client))
+    monkeypatch.setattr("main.display_tracer", Mock(return_value=None))
+    audio_time = Mock()
+    audio_time.monotonic.return_value = 100.0
+    monkeypatch.setattr(helpers, "time", audio_time)
+    monkeypatch.setattr("content.audio_visualiser.monotonic", audio_time.monotonic)
+
+    audio = AudioVisualiser(style=style)
+    rain = RainingGrid(plants_enabled=False)
+    rain.pixels[8, 4] = State.RAINDROP.state
+    clock, combination = Clock(), Combination()
+    library = (audio, rain, clock, combination, CurrentPrint(), PrintProgress())
+    monkeypatch.setattr("main.get_library", Mock(return_value=library))
+    main()
+    matrix = audio.settings["style"].matrix
+
+    for item in (rain, audio) if rain_first else (audio, rain):
+        matrix.request_content({"id": item.id, "priority": 10})
+
+    matrix.current_content = matrix._get_next_content()[0]
+    assert matrix.current_content is combination
+    assert combination.content_ids == (audio.id, rain.id)
+
+    fft_size = style.fft_size(audio.chunk_size, audio.sample_rate)
+    frames.write(np.full(fft_size // 2 + 1, 0.5), fft_size, audio.sample_rate)
+    with closing(iter(combination)) as animation:
+        next(animation)
+        expected = audio.get_content().copy()
+        assert expected[:, :, :3].any()
+        drops = rain.get_content()
+        mask = drops[:, :, 3] > 0
+        assert mask[9, 4]
+        expected[mask] = drops[mask]
+        np.testing.assert_array_equal(combination.get_content(), expected)
+
+        matrix.request_content({"id": clock.id, "priority": 15})
+        next(animation)
+        assert combination.content_ids == (audio.id, clock.id, rain.id)
+        assert clock.active
+
+        matrix.request_content({"id": rain.id, "priority": None})
+        for _ in range(const.TICKS_PER_SECOND):
+            next(animation)
+            if rain.id not in combination.content_ids:
+                break
+
+        assert combination.content_ids == (audio.id, clock.id)
+        assert audio.active
+        assert audio.style is style
+
+    matrix.current_content = None
 
 
 @pytest.mark.parametrize(
