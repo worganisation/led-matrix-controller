@@ -314,17 +314,18 @@ class Automaton(DynamicContent, ABC):
             frame += 1
 
     def _start_rules_thread(self) -> None:
-        """Start a simulation worker, joining any previous run first."""
-        self._stop_rules_thread()
-        self.active = True
+        """Start a worker from the displayed grid without changing playback state."""
         self._rules_stop.clear()
         self._rules_error = None
         self._rules_thread = Thread(target=self._rules_worker)
         self._rules_thread.start()
 
     def _stop_rules_thread(self) -> None:
-        """Stop the worker without waiting for a consumer to drain its queue."""
-        self.active = False
+        """Stop the simulation worker and discard its prefetched frames.
+
+        Raises:
+            RuntimeError: If the worker cannot stop within a second.
+        """
         self._rules_stop.set()
 
         if hasattr(self, "_rules_thread"):
@@ -386,15 +387,23 @@ class Automaton(DynamicContent, ABC):
         return self
 
     def __iter__(self) -> Generator[None, None, None]:
-        """Iterate over the frames."""
-        self.active = True
+        """Run the simulation until playback stops.
 
+        Yields:
+            One tick for each displayed frame.
+
+        Raises:
+            RuntimeError: If the simulation worker fails or cannot stop.
+        """  # ruff: ignore[docstring-extraneous-exception] — Worker errors propagate through the iterator.
+        self.active = True
+        self._stop_rules_thread()
         self._start_rules_thread()
 
         try:
             while self.active:
                 yield from self.refresh_content()
         finally:
+            self.active = False
             self._stop_rules_thread()
 
     def __hash__(self) -> int:

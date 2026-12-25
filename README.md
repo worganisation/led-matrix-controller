@@ -164,6 +164,8 @@ A cellular automata that simulates the current rainfall. My Home Assistant insta
 
 Plants grow according to the Home Assistant settings and decay gradually as the rain eases. Press **Remove** while the rain target is above zero to stop new drops and wilt the plants from the top down in about a second. This leaves the rain and plant settings intact. A later rainfall update can queue the grid again.
 
+Turn off **Raining Grid: Plants Enabled** (`switch.mtrxpi_raining_grid_plants_enabled`) to clear the plants while rain continues. Turn it back on to let fresh plants grow with the existing settings. The switch defaults to on. For MQTT, send a retained JSON `true` or `false` to `/mtrxpi/raining-grid/parameter/plants-enabled` and read the current value from `/mtrxpi/raining-grid/parameter/plants-enabled/state`.
+
 | ![Raining Grid](./readme/raining-grid.gif) |
 |--------------------------------------------|
 | *The raining grid simulation (in real time)* |
@@ -179,6 +181,7 @@ Plants grow according to the Home Assistant settings and decay gradually as the 
 | `rain_chance` | The chance of rain, between 0 and 100 |
 | `rain_speed` | The time period between rain cells, in ticks |
 | `splash_speed` | The time period between rain cells, in ticks |
+| `plants_enabled` | Whether plants grow in the rain (default on) |
 | `plant_limit` | The maximum number of plants on the grid |
 | `plant_growth_chance` | The chance of a plant growing when rain hits the bottom/the end of a plant, between 0 and 100 |
 | `distance_between_plants` | The distance between plants, in cells |
