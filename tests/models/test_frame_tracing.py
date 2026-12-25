@@ -17,11 +17,16 @@ if TYPE_CHECKING:
     from utils.mqtt import MqttClient
 
 
-def test_sampled_render_and_idle_clear(mqtt_client: MqttClient) -> None:
+@pytest.mark.parametrize("native", [True, False])
+def test_sampled_render_and_idle_clear(
+    mqtt_client: MqttClient,
+    native: bool,
+) -> None:
     """Exercise sampling, the hardware boundaries and a failed clear.
 
     Args:
         mqtt_client: Isolated controller MQTT client.
+        native: Select the native upload or Pillow conversion on the emulator.
     """
     exporter = InMemorySpanExporter()
     provider = TracerProvider(shutdown_on_exit=False)
@@ -35,10 +40,21 @@ def test_sampled_render_and_idle_clear(mqtt_client: MqttClient) -> None:
         )
 
     content = Mock(id="clock", priority=15.0, width=1, height=1, position=(0, 0))
-    content.get_content.return_value = np.zeros((1, 1, 4), dtype=np.uint8)
+    content.get_content.return_value = np.array([[[23, 96, 180, 42]]], dtype=np.uint8)
     matrix._current_content = content
-    matrix.set_image_swap_canvas()
-    matrix.set_image_swap_canvas()
+    canvas = matrix.canvas
+    upload = Mock() if native else None
+    with patch("models.matrix.mtrx.upload_rgba", upload):
+        matrix.set_image_swap_canvas()
+        if upload is not None:
+            upload.assert_called_once_with(canvas, matrix.array)
+            assert matrix.array.flags.c_contiguous
+            np.testing.assert_array_equal(matrix.array[0, 0], [23, 96, 180, 42])
+        else:
+            image = driver.CreateFrameCanvas.return_value.SetImage.call_args.args[0]
+            assert image.getpixel((0, 0)) == (23, 96, 180)
+
+        matrix.set_image_swap_canvas()
 
     matrix._next_frame_trace = 0
     content.get_content.return_value = Mock()
