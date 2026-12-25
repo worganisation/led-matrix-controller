@@ -1,17 +1,21 @@
-"""Run autonomous Snake in the desktop emulator without a connection to MQTT."""
+"""Preview the full-panel automata without a connection to MQTT."""
 
 from __future__ import annotations
 
+from argparse import ArgumentParser
 from signal import pause
 from time import monotonic, sleep
 from typing import TYPE_CHECKING
 
 from content import Snake
+from content.automata import SCENES
 from models import Matrix
 from RGBMatrixEmulator import RGBMatrix
 from utils import MqttClient, const, mtrx
+from utils.helpers import camel_to_kebab_case
 
 if TYPE_CHECKING:
+    from content.automaton import Automaton
     from opentelemetry.trace import Span
 
 
@@ -42,10 +46,16 @@ def main() -> None:
     Raises:
         RuntimeError: If the native LED panel driver is loaded.
     """
-    if mtrx.RGBMatrix is not RGBMatrix:
-        raise RuntimeError("Desktop Snake requires RGBMatrixEmulator")
+    available: tuple[type[Automaton], ...] = (Snake, *SCENES)
+    scenes = {camel_to_kebab_case(cls.__name__): cls for cls in available}
+    parser = ArgumentParser(description=__doc__)
+    parser.add_argument("scene", choices=scenes, nargs="?", default="snake")
+    selected = parser.parse_args().scene
 
-    game = Snake()
+    if mtrx.RGBMatrix is not RGBMatrix:
+        raise RuntimeError("Desktop preview requires RGBMatrixEmulator")
+
+    game = scenes[selected]()
     matrix = DesktopMatrix(mqtt_client=MqttClient(connect=False), content_works_with={})
     matrix.register_content(game)
     matrix.request_content({"id": game.id, "priority": 3})

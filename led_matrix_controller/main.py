@@ -1,4 +1,4 @@
-"""Rain simulation."""
+"""MQTT-controlled LED matrix content library and display service."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from content import (
     Snake,
     Sorter,
 )
+from content.automata import SCENES
 from content.current_print import CurrentPrint
 from content.dynamic_content import DynamicContent
 from content.print_progress import PrintProgress
@@ -52,6 +53,7 @@ def get_library() -> tuple[ContentBase[Any], ...]:
         RainingGrid(),
         Sorter(),
         Snake(),
+        *(scene() for scene in SCENES),
         AudioVisualiser(),
     )
 
@@ -82,6 +84,7 @@ def main() -> None:
         Sorter: {Clock},
         AudioVisualiser: {Clock},
         Snake: set(),
+        **{scene: set() for scene in SCENES},
     }
 
     matrix = Matrix(
