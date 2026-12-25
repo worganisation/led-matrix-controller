@@ -78,9 +78,9 @@ def main() -> None:
         GifViewer: set(),
         ImageViewer: set(),
         NowPlaying: {Clock},
-        RainingGrid: {Clock, CurrentPrint, PrintProgress},
+        RainingGrid: {AudioVisualiser, Clock, CurrentPrint, PrintProgress},
         Sorter: {Clock},
-        AudioVisualiser: {Clock},
+        AudioVisualiser: {Clock, RainingGrid},
         Snake: set(),
     }
 
