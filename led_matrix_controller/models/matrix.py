@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from dataclasses import dataclass
 from heapq import heapify
 from itertools import count
 from json import dumps
@@ -23,7 +24,7 @@ from typing import (
 )
 
 import numpy as np
-from content import Clock, Combination
+from content import Clock, Combination, ImageViewer
 from content.base import (
     ContentBase,
     GridView,
@@ -232,6 +233,15 @@ class ContentQueue:
         return attributes
 
 
+@dataclass(frozen=True, slots=True)
+class _DisplayedFrame:
+    """Snapshot of the pixels encoded in the visible native canvas."""
+
+    pixels: bytes
+    brightness: int
+    clock: tuple[int, int, int, tuple[int, ...], bytes] | None
+
+
 class Matrix:
     """Class for displaying track information on an RGB LED Matrix."""
 
@@ -303,6 +313,8 @@ class Matrix:
 
         self.matrix = mtrx.RGBMatrix(options=all_options)
         self.canvas = self.matrix.CreateFrameCanvas()
+        self._last_drawn: mtrx.Canvas = self.matrix.CreateFrameCanvas()
+        self._displayed: _DisplayedFrame | None = None
 
         self._content: dict[str, ContentBase[Any]] = {}
 
@@ -910,7 +922,7 @@ class Matrix:
                     setting.subscribe(self.mqtt_client)
 
     def set_image_swap_canvas(self) -> None:
-        """Upload the composed frame and apply any visible clock override."""
+        """Present the composed pixels and any visible clock override on each tick."""
         with frame_trace(
             self._sample_tracer(),
             "dynamic",
@@ -936,14 +948,46 @@ class Matrix:
             else:
                 override = None
 
-            if override is None or not self.brightness:
-                self._upload_frame(span)
-                self.swap_canvas(self.canvas, span=span)
-                return
-
-            level, mask = override
             with self._content_lock:
-                self._draw_clock(span, level, mask, x, y)
+                frame = self._snapshot_frame(override, x, y)
+                if frame is not None and frame == self._displayed:
+                    if span is not None:
+                        span.add_event("canvas.reused")
+
+                    self.swap_canvas(self._last_drawn, span=span)
+                elif override is None or not self.brightness:
+                    self._upload_frame(span)
+                    self.swap_canvas(span=span)
+                else:
+                    self._draw_clock(span, *override, x, y)
+
+                self._displayed = frame
+
+    def _snapshot_frame(
+        self,
+        override: tuple[int, NDArray[np.bool_]] | None,
+        x: int,
+        y: int,
+    ) -> _DisplayedFrame | None:
+        """Capture all inputs that affect native pixel encoding.
+
+        Args:
+            override: Brightness and visible strokes of an independent clock.
+            x: Left edge of the content on the panel.
+            y: Top edge of the content on the panel.
+
+        Returns:
+            An immutable frame for comparison, or None for the emulator.
+        """
+        if mtrx.EMULATED:
+            return None
+
+        clock = None
+        if override is not None:
+            level, mask = override
+            clock = (x, y, level, mask.shape, mask.tobytes())
+
+        return _DisplayedFrame(self.array.tobytes(), self.brightness, clock)
 
     def _upload_frame(self, span: Span | None) -> None:
         """Send the prepared RGB image to the back buffer.
@@ -988,7 +1032,7 @@ class Matrix:
             self._upload_frame(span)
             self.canvas.brightness = 100
             try:
-                self.swap_canvas(self.canvas, span=span)
+                self.swap_canvas(span=span)
             finally:
                 self.canvas.brightness = self.brightness
 
@@ -1003,7 +1047,7 @@ class Matrix:
         finally:
             self.canvas.brightness = self.brightness
 
-        self.swap_canvas(self.canvas, span=span)
+        self.swap_canvas(span=span)
 
     def _sample_tracer(self) -> Tracer | None:
         """Select at most one active frame per thirty seconds.
@@ -1027,10 +1071,15 @@ class Matrix:
         """Swap at VSync and wake the tick consumers.
 
         Args:
-            content: Prepared canvas, defaulting to the drawing canvas.
+            content: Read-only canvas to display, or None to present the drawing canvas.
             span: Sampled frame receiving the swap completion time.
         """
-        self.canvas = self.matrix.SwapOnVSync(content or self.canvas)
+        # The returned canvas can still be on screen or belong to a cached alert.
+        self.matrix.SwapOnVSync(self.canvas if content is None else content)
+        if content is None:
+            self.canvas, self._last_drawn = self._last_drawn, self.canvas
+
+        self._displayed = None
         if span is not None:
             span.add_event("vsync.complete")
 
@@ -1102,11 +1151,15 @@ class Matrix:
             self._brightness = value
             self.matrix.brightness = value
 
-        LOGGER.debug("Set brightness to %s (%i)", value, self.tick)
+            # Native brightness applies to newly encoded pixels only.
+            if (
+                isinstance(content := self.current_content, ImageViewer)
+                and content.is_sleeping
+            ):
+                self.canvas.SetImage(content.image, 0, 0, _USE_UNSAFE_PILLOW_POINTER)
+                self.swap_canvas()
 
-        # An idle panel already displays black. Its spare canvas can hold the last frame.
-        if (content := self.current_content) is not None and content.is_sleeping:
-            self.swap_canvas()
+        LOGGER.debug("Set brightness to %s (%i)", value, self.tick)
 
     @property
     def current_content(self) -> ContentBase[Any] | None:
