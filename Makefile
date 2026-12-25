@@ -49,7 +49,9 @@ install-python:
 
 install-matrix:
 	git submodule update --init --recursive
-	$(MAKE) -C rpi-rgb-led-matrix/bindings/python build-python PYTHON=$(PYTHON)
+	# Relink the Python extension with the refresh policy compiled into the static library.
+	$(MAKE) -C rpi-rgb-led-matrix/bindings/python build-python PYTHON=$(PYTHON) \
+		USER_DEFINES="$(USER_DEFINES) -DDISABLE_BUSY_WAITING" BUILD_ARGS="build --force"
 	$(MAKE) -C rpi-rgb-led-matrix/bindings/python install-python PYTHON=$(PYTHON)
 
 install-preview:
