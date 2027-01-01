@@ -1,59 +1,103 @@
-# LED Matrix Controller
+# [![LED Matrix Controller · London Drive and Bass Jelly on two 64×64 panels](readme/cover.gif)](readme/4096.mp4?raw=true)
 
-[![CodSpeed Badge](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://codspeed.io/worgarside/led-matrix-controller)
+This Raspberry Pi drives 4,096 RGB LEDs. I choose what to display from [Home Assistant](https://github.com/worgarside/home-assistant) over MQTT. The same panel that tells the time can put on a gig, grow a garden in the rain or follow a 3D print one layer at a time.
 
-This service is intended to be run on a Raspberry Pi and receives messages from a MQTT broker to control an LED matrix. I currently control my matrix from [Home Assistant](https://github.com/worgarside/home-assistant).
+**[Music](#music)** · [Rave presets](readme/rave.md) · [Everyday displays](#everyday-displays) · [Simulations](#simulations) · [3D printing](#on-the-print-bed) · [Controls](#content) · [Development](#development) · [Deployment](#deployment)
 
-## Deployment
+## Music
 
-Published stable releases deploy to `pi@10.0.0.51` from the shared CC runner through the [LAN deployment SSH action](https://github.com/worganisation/github-config-files/tree/0b7ce9549e48edc9a4057ef9bd46acea5d2a6850/actions/lan-ssh). The `production-deploy` environment requires the `DEPLOY_SSH_PRIVATE_KEY` secret and `DEPLOY_SSH_KNOWN_HOSTS` variable containing the independently verified host key for `10.0.0.51`. The matching public key must be authorized for `pi`, and the runner firewall must allow SSH to that address.
+**[Download side A · 4,096](readme/4096.mp4?raw=true)** &nbsp; / &nbsp; **[Download side B · Rave](readme/rave.mp4?raw=true)** &nbsp; · &nbsp; Two one-minute MP4s with sound. Both contain flashing lights.
 
-The Pi checkout is `/home/pi/led-matrix-controller`, with its `.env` file, `uv`, GNU Make, a C++ compiler, Python 3.11 development headers, and Cython available. The deployment user needs non-interactive sudo access to install the systemd units, reload systemd, and restart the matrix and installed audio processor services.
+Listen for the first kick. The BMW bounces, the pink jellyfish contracts and a slice of toast leaves the toaster.
 
-The workflow fetches and runs `scripts/deploy-release.sh` from the selected release tag, so the deployment entrypoint is available even when the Pi has an older checkout. The same operation is available locally as `make deploy TAG=<tag>`. This rejects dirty checkouts and tags outside `origin/main` or without the deployment entrypoint, checks out the release in detached HEAD, installs locked runtime dependencies and the pinned native matrix bindings, installs systemd units, and restarts the matrix plus the audio processor when its unit is installed. Untracked submodule build outputs are preserved and do not block deployment; tracked submodule changes still block it. Runtime dependency sync preserves the separately installed native bindings. Each restarted service must keep the same process alive for ten seconds.
+*4,096* is an original 128 BPM track. The controller analysed it in 10 ms chunks, picked out all 108 kicks and drew each scene at 64×64. The videos enlarge those pixels and show the kick, bass, mids and treble readings underneath. Side A features all 13 styles, with a solo for Godzilla vs Kong when the beat drops. Side B takes the same track through every Rave preset.
 
-To redeploy a published stable release containing the deployment script, run **Actions → Deploy MtrxPi Release → Run workflow** from `main` and enter its tag. Deployments to mtrxpi are serialized, and prereleases are excluded. A failed installation or health check fails the deployment; inspect the job output and service journal before retrying.
+### 00:00 · London to the kitchen
 
-When rolling mtrxpi back to a tag that omits `print_preview.service`, prepare the Pi before running the deployment workflow.
+| London Drive | Bass Jelly | Disco Toast |
+| :---: | :---: | :---: |
+| ![A grey BMW passes Big Ben and the London Eye](readme/audio/london-drive.gif) | ![Pink, cyan and violet jellyfish pulsing underwater](readme/audio/bass-jelly.gif) | ![A slice in sunglasses jumps out of a pink toaster](readme/audio/disco-toast.gif) |
+| Kicks flare the twin exhausts. Big Ben keeps London time. | A kick squeezes the bell. A long bass note keeps it glowing. | The kick launches the toast. The midrange makes it sing. |
 
-1. In the Pi checkout, add `/.env.preview` on its own line to the file named by `git rev-parse --git-path info/exclude`. This keeps the private configuration in place and the checkout clean across tag switches.
-2. Run `sudo systemctl disable --now print_preview.service`. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`. Both queries return nonzero for these expected states.
-3. Deploy the older tag. Verify `git check-ignore -v .env.preview` still reports a matching rule and `git status --porcelain --ignore-submodules=untracked` is empty before the next deployment.
+### 00:15 · After dark
 
-## Development
+| Neon Drive | Rave | Prism Bloom |
+| :---: | :---: | :---: |
+| ![A sports car races towards a striped sunset](readme/audio/neon-drive.gif) | ![Fireworks above a festival crowd and a pyramid stage](readme/audio/rave.gif) | ![Pink and blue petals turn and expand](readme/audio/prism-bloom.gif) |
+| The suspension bounces as the road rolls under the car. | Watch the sky on the first kick of **After Dark**. | Bass opens the petals. Treble lights up the tips. |
 
-Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyAudio needs PortAudio development headers (`portaudio19-dev` on Debian). The Python and NumPy versions match the Pi deployment; dependency upgrades must retain compatibility with its native matrix bindings.
+### 00:30 · The breakdown
 
-`make run` starts the controller on the Pi. `make vscode-shortcut-1` starts the controller with the desktop matrix emulator; both use `led_matrix_controller/main.py`. The `rain` target is an alias for `run`, and content selection comes from MQTT.
+| Alien Abduction | The Watcher | Spectrum |
+| :---: | :---: | :---: |
+| ![A flying saucer lifts a spotted cow](readme/audio/alien-abduction.gif) | ![An eye opens above a candlelit staircase](readme/audio/the-watcher.gif) | ![Blue and mint frequency bands cross the panel](readme/audio/spectrum.gif) |
+| The saucer scans the field between kicks. Each hit lifts the cow. | Watch the eye narrow as the bass falls away and the halo keeps turning. | Each frequency has a place on the panel. Louder notes push its colour towards mint in this mix. |
 
-Unit tests and CodSpeed benchmarks have separate repository-owned workflows. Both install native dependencies in a Python 3.11 container. Unit tests exclude benchmarks; CodSpeed runs only `tests/benchmark`, without coverage or parallel test workers.
+### 00:37.5 · The skyline is an equaliser
 
-Home Assistant discovers the matrix controls and sensors on the MtrxPi device. Enable MQTT discovery with the default `homeassistant/` prefix and birth topic. The controller publishes retained configurations on each broker connection and when Home Assistant announces `online` on `homeassistant/status`. Settings have stable `mtrxpi_<content>_<setting>` unique IDs and default entity IDs. The controller reads retained commands from the setting topics and reports actual values separately under each topic’s `/state` suffix. This preserves saved commands across reconnects.
+| Godzilla vs Kong | How to read the city |
+| :---: | :--- |
+| ![Kong punches, Godzilla stomps and a blue beam crosses the skyline](readme/audio/godzilla-vs-kong.gif) | Kicks alternate between a punch and a stomp. Sustained bass charges Godzilla’s breath. In [Side A](readme/4096.mp4?raw=true), match the ten towers to the ten meters beside them, from bass on the left to treble on the right. A lit window holds each peak as the other lights fall. |
 
-Use `number.mtrxpi_matrix_brightness` to set brightness from 1% to 100%. The current content sensor reports the displayed ID and its attributes. The content queue sensor reports the number of waiting requests and exposes them by priority in its `queue` attribute. The audio processor publishes the retained value for `sensor.mtrxpi_audio_processor_max_magnitude` while it processes audio.
+### 00:45 · Last dance
 
-## Frame tracing
+| Dancing Penguins | Dancing Aliens | Dancing Skeleton |
+| :---: | :---: | :---: |
+| ![Three penguins stepping under an aurora](readme/audio/dancing-penguins.gif) | ![Two aliens mirror each other beneath a disco ball](readme/audio/dancing-aliens.gif) | ![A skeleton dances under a harvest moon](readme/audio/dancing-skeleton.gif) |
+| Three penguins swap feet and flap under the northern lights. | At 86% [Grooviness](#dancing-aliens) the pair trade four ordinary steps for four beats of choreography. | Follow the kicks from the feet to the chattering jaw. |
 
-The deployed display controller sends sampled frame traces to Alloy at `http://10.0.0.110:4318/v1/traces`. The release installer loads this default from `led_matrix_controller.service`. The controller’s `.env` can override `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` with a different receiver URL. To disable export on this Pi, remove the endpoint from `.env` and set `UnsetEnvironment=OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in a `[Service]` drop-in. Direct development runs require an explicit endpoint to enable export. [Private collector and routing](https://github.com/worganisation/infrastructure/blob/main/docs/observability.md#local-application-traces)
+Choose any of the 13 styles in [Audio visualiser](#audio-visualiser). To see how a kick turns into movement, [compare four moments from the renderer](docs/audio-visuals.md).
 
-In Grafana Explore, select **Application traces** and run `{ resource.service.name = "led-matrix-controller" && name = "matrix.frame" }`. The controller samples the first active frame and at most one active frame every 30 seconds thereafter. It also records each attempt to blank the panel. An idle display can go hours without a frame. The existing MQTT render-progress heartbeat continues during rendering.
+### Inside Rave
 
-Filter on `span.matrix.frame.kind` for `dynamic`, `prepared`, or `blank`. A dynamic trace starts when the renderer requests the content pixels. Its events mark completion of image preparation, upload to the canvas, and the blocking VSync swap. Compare adjacent event timestamps to isolate panel upload cost. Prepared frames mark canvas selection and VSync; blank frames mark canvas clearing and VSync. A successful swap confirms the driver returned, while a physical display fault still requires observation of the panel.
+[**Watch all 21 shows with sound**](readme/rave.mp4?raw=true) · [Browse the preset gallery](readme/rave.md) · [Mix your own](#rave)
 
+| Golden Hour | One Love | Stage Dive |
+| :---: | :---: | :---: |
+| ![Sunset behind the festival pyramid](readme/rave/golden-hour.gif) | ![A fan frames the red stage in a heart](readme/rave/one-love.gif) | ![A crowd surfer floats over raised hands](readme/rave/stage-dive.gif) |
+| Flags ripple against the sunset. | Look for the heart made by two hands in the front row. | A pair of feet bobs above the crowd in Press Halls. |
+
+## Everyday displays
+
+| [Clock](#clock) | Now Playing | [Snake](#snake) |
+| :---: | :---: | :---: |
+| ![Clock changes from large centred digits to a small top row over rain](readme/clock.gif) | ![A record sleeve scales from the full panel to a smaller square](readme/display/now-playing.gif) | ![A green snake steers towards red apples under a scoreboard](readme/snake.gif) |
+| See the Centred and Compact layouts either side of midnight. | The player supplies the album art. Shrink the sleeve to share space with the clock. | It finds its own way to the apples. The crown marks the best score. |
+
+| Door | Bell |
+| :---: | :---: |
+| ![Door animation followed by the closed door](readme/display/door.gif) | ![A gold bell swings against a black background](readme/display/bell.gif) |
+| The panel can show the moving door or hold the closed image for five seconds. | The bell can interrupt a game. Snake waits for it to finish, then carries on from the same square. |
+
+## Simulations
+
+| [Raining Grid](#raining-grid) | Rain and plants · 8× | [Sorting Algorithms](#sorting-algorithms) |
+| :---: | :---: | :---: |
+| ![Blue drops hit the bottom of the display and splash](readme/raining-grid.gif) | ![Green shoots spread upwards as rain falls](readme/raining-grid-plants.gif) | ![Coloured bars shuffle and settle into a rainbow staircase](readme/sorting-algorithms.gif) |
+| Home Assistant sets the rain chance. Drops splash when they hit the ground. | Rain feeds the shoots. A dry spell lets the garden die back. | Cocktail shaker and comb sort take turns building the same staircase in this time-lapse. |
+
+[**See all ten sorts side by side**](#sorting-algorithms) · [Preview seven cellular simulations](readme/simulations.md)
+
+## On the print bed
+
+Both views use the same spiral vase. The controller reads a sample toolpath for the demo. On the printer it follows the current OctoPrint job.
+
+| Live Print Bed · time-lapse | Spinning Model · real time |
+| :---: | :---: |
+| ![A cyan vase grows layer by layer, then turns after the head parks](readme/display/live-print-bed.gif) | ![A fluted vase turns on black above a mint progress bar](readme/display/spinning-model.gif) |
+| The head moves along the rail and the bed slides underneath. The amber strip turns green when the print finishes. | The complete model turns once every four seconds. The optional bottom row shows progress, sped up here to span one turn. |
+
+[Switch views, adjust the filament colour or connect OctoPrint](#prusa-print-preview).
 
 ## Content
 
-All content has the following parameters:
+Use these controls in Home Assistant or publish the corresponding MQTT messages. [Back to the gallery](#music).
 
 ### Clock
 
 Choose **Layout** in Clock settings (`select.mtrxpi_clock_layout`). **Auto** uses the compact clock while Rave or Godzilla vs Kong is visible behind it and centres the large clock everywhere else. Switching scenes moves the clock on the next frame. **Compact** keeps the clock at X 18, Y 1 at scale 1. **Centred** keeps it at X 5, Y 27 at scale 2 on the 64×64 panel. **Custom** uses the saved X, Y and scale controls. Switching layouts preserves these values.
 
 The clock follows panel brightness by default. Enable `switch.mtrxpi_clock_independent_brightness` and set `number.mtrxpi_clock_brightness` to keep the white digits and separators at a fixed brightness. For example, a 60% clock stays at 60% over a 20% background. Foreground layers covering the clock keep their own brightness.
-
-| ![Clock](./readme/clock.gif) |
-|-----------------------------|
-| *The clock, with a demonstration of the position/scale parameters being modified* |
 
 #### Parameters
 
@@ -72,6 +116,9 @@ See [Designing audio scenes for 64×64](docs/audio-visuals.md) for a visual comp
 
 Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or send the corresponding retained JSON string to `/mtrxpi/audio-visualiser/parameter/style`. The controller reports the selected value on `/mtrxpi/audio-visualiser/parameter/style/state`. You can switch during playback. All styles use the same `audio-visualiser` queue entry, draw behind the clock and resume after higher-priority alerts.
 
+<details>
+<summary>Style names, MQTT payloads and audio responses</summary>
+
 | Home Assistant style | MQTT payload | Response to the microphone or aux input |
 | --- | --- | --- |
 | Spectrum (default) | `"spectrum"` | Maps frequency magnitudes to the configured colour gradient and focal points. |
@@ -88,6 +135,8 @@ Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or 
 | Godzilla vs Kong | `"godzilla_vs_kong"` | Kong punches and Godzilla stomps on alternating kicks. The ten towers light up from bass on the left to treble on the right, with one window holding each peak. Sustained bass charges Godzilla’s breath, mids open their jaws and treble scatters sparks. |
 | Rave | `"rave"` | Backlights pick out a crowd on each kick. Bass fills the haze, mids move the beams and treble catches the fixtures. |
 
+</details>
+
 The audio processor reads `chunk_size` samples per update. At the default 44,100 Hz and 441 samples, Spectrum analyses each 10 ms chunk. The animated scenes share a rolling 40 ms Hann window updated every 10 ms for 25 Hz frequency spacing. Switching between them preserves the audio window and beat count. The processor writes one normalised FFT to the shared frame buffer per read.
 
 #### Dancing Aliens
@@ -103,6 +152,11 @@ For MQTT, send a retained integer from 0 to 100 to `/mtrxpi/audio-visualiser/par
 #### Rave
 
 Choose **Rave** under Audio Visualiser Style, then choose a show with `select.mtrxpi_audio_visualiser_rave_preset`. Printworks is the starting look. Each preset sets five independent controls. To put the violet eclipse in the red hall, start with The Ritual, select Press Halls for the venue and choose Inferno for the palette.
+
+[Preview all 21 presets](readme/rave.md) · [Download the tour with sound](readme/rave.mp4?raw=true)
+
+<details>
+<summary>All five settings for each preset</summary>
 
 | Preset | Venue | Crowd | Stage | Lighting | Palette |
 | --- | --- | --- | --- | --- | --- |
@@ -134,6 +188,8 @@ Three stages turn the music's frequency bands into light. **LED Towers** fills t
 
 The venue supplies the roof and balconies. Choose **Warehouse** for receding steel girders or **Press Halls** for suspended lighting rigs. Either works with every stage.
 
+</details>
+
 The Pyramid stage works in any venue. In Outdoor Festival, the Sunset and Midnight palettes add a skyline, distant tents and flags that move with the music. Golden Hour puts the sun behind the hills. After Dark sweeps cyan and violet beams overhead. A strong kick after a quieter passage or at the start of a 16-beat phrase can launch fireworks, with at least eight seconds between displays.
 
 The five selectors use the prefix `select.mtrxpi_audio_visualiser_rave_` with `venue`, `crowd`, `stage`, `lighting` and `palette`. Edit a part to make a **Custom** mix. **Random** picks a fresh combination and reports the resulting mix. The preset selector recognises named combinations when the saved settings return.
@@ -160,17 +216,9 @@ For MQTT, publish a **non-retained** JSON string such as `"the_ritual"` or `"ran
 
 ### Raining Grid
 
-A cellular automata that simulates the current rainfall. My Home Assistant instance sends messages to the Pi via MQTT to update the rain chance parameter.
+Home Assistant updates the rain chance over MQTT to match the local weather.
 
-It can also display a plant growth simulation, where the plants grow according to a Home Assistant-controlled configuration and decay back to nothing when the rain drops below a given threshold.
-
-| ![Raining Grid](./readme/raining-grid.gif) |
-|--------------------------------------------|
-| *The raining grid simulation (in real time)* |
-
-| ![Raining Grid with Plants](./readme/raining-grid-plants.gif) |
-|--------------------------------------------|
-| *The raining grid simulation with plants (in 8x speed)* |
+With plants enabled, drops feed new growth. When rainfall falls below the configured threshold, the plants die back.
 
 #### Parameters
 
@@ -184,7 +232,6 @@ It can also display a plant growth simulation, where the plants grow according t
 | `distance_between_plants` | The distance between plants, in cells |
 | `plant_decay_propagation_speed` | The speed at which a plant decays, in ticks |
 | `leaf_growth_chance` | The chance of a leaf growing in a valid location on any given tick, between 0 and 100 |
-
 
 ### Snake
 
@@ -200,11 +247,27 @@ For a desktop preview run `make snake` from the repository root with the [develo
 
 ### Sorting Algorithms
 
-A visualisation of a number of sorting algorithms.
+Each panel starts with the same shuffle of 64 bars. The clips are retimed to finish together so you can compare the moves. Watch Pancake flip a whole section while Bubble swaps just two neighbours.
 
-| ![Sorting Algorithms](./readme/sorting-algorithms.gif) |
-|-------------------------------------------------------|
-| *A random selection of the sorting algorithms* |
+![Ten sorting algorithms build identical staircases from the same shuffled bars](readme/sorting/together.gif)
+
+<details>
+<summary>Open an individual sort and see what to watch for</summary>
+
+| Algorithm | What to watch for |
+| --- | --- |
+| [Bubble](readme/sorting/bubblesort.gif) | Each sweep leaves a tall bar at the right edge of the unsorted region. |
+| [Odd-even](readme/sorting/odd-even-sort.gif) | Pairs swap in staggered waves as the starting position alternates. |
+| [Cocktail shaker](readme/sorting/cocktail-shaker-sort.gif) | A sweep to the right is followed by a sweep back to the left. |
+| [Gnome](readme/sorting/gnome-sort.gif) | A bar walks back through its neighbours until it fits. |
+| [Binary insertion](readme/sorting/binary-insertion-sort.gif) | A new bar slots into the growing staircase on the left. |
+| [Comb](readme/sorting/comb-sort.gif) | Long-distance swaps give way to shorter ones as the gap shrinks. |
+| [Pancake](readme/sorting/pancake-sort.gif) | A flip reverses every bar from the left edge to the chosen position. |
+| [Stooge](readme/sorting/stooge-sort.gif) | The first and last two thirds take turns, with a third pass over the first section. |
+| [Slow](readme/sorting/slow-sort.gif) | Each half gets sorted before a shorter section is sorted again. |
+| [Timsort](readme/sorting/timsort.gif) | Neighbouring staircases merge in blocks that double in size on each pass. |
+
+</details>
 
 #### Parameters
 
@@ -239,3 +302,41 @@ Both views use `current-print` at priority 4. In **Spinning Model**, or while th
 Use Home Assistant’s **Current Print Size** slider to scale the whole scene and **Prusa Preview Colour** to tint the filament or switch the preview off. Direct MQTT clients can send a comma-separated RGB triplet such as `255,128,0` to `prusa/preview/colour/set`. The controller prepares the selected palette and size off the display loop.
 
 **Current Print Frame Rate** (`number.mtrxpi_current_print_frame_rate`) controls printhead and bed motion from 1 to 60 fps, with a default of 16. Publish a retained integer such as `24` to `/mtrxpi/current-print/parameter/frame-rate` and read the effective value from `/mtrxpi/current-print/parameter/frame-rate/state`. A change takes effect when the next progress report extends the preview. Higher rates prepare more frames locally. The three-second OctoPrint checks and the finished model’s rotation speed stay the same.
+
+## Deployment
+
+Published stable releases deploy to `pi@10.0.0.51` from the shared CC runner through the [LAN deployment SSH action](https://github.com/worganisation/github-config-files/tree/0b7ce9549e48edc9a4057ef9bd46acea5d2a6850/actions/lan-ssh). The `production-deploy` environment requires the `DEPLOY_SSH_PRIVATE_KEY` secret and `DEPLOY_SSH_KNOWN_HOSTS` variable containing the independently verified host key for `10.0.0.51`. The matching public key must be authorized for `pi`, and the runner firewall must allow SSH to that address.
+
+The Pi checkout is `/home/pi/led-matrix-controller`, with its `.env` file, `uv`, GNU Make, a C++ compiler, Python 3.11 development headers, and Cython available. The deployment user needs non-interactive sudo access to install the systemd units, reload systemd, and restart the matrix and installed audio processor services.
+
+The workflow fetches and runs `scripts/deploy-release.sh` from the selected release tag, so the deployment entrypoint is available even when the Pi has an older checkout. The same operation is available locally as `make deploy TAG=<tag>`. This rejects dirty checkouts and tags outside `origin/main` or without the deployment entrypoint, checks out the release in detached HEAD, installs locked runtime dependencies and the pinned native matrix bindings, installs systemd units, and restarts the matrix plus the audio processor when its unit is installed. Untracked submodule build outputs are preserved and do not block deployment; tracked submodule changes still block it. Runtime dependency sync preserves the separately installed native bindings. Each restarted service must keep the same process alive for ten seconds.
+
+To redeploy a published stable release containing the deployment script, run **Actions → Deploy MtrxPi Release → Run workflow** from `main` and enter its tag. Deployments to mtrxpi are serialized, and prereleases are excluded. A failed installation or health check fails the deployment; inspect the job output and service journal before retrying.
+
+When rolling mtrxpi back to a tag that omits `print_preview.service`, prepare the Pi before running the deployment workflow.
+
+1. In the Pi checkout, add `/.env.preview` on its own line to the file named by `git rev-parse --git-path info/exclude`. This keeps the private configuration in place and the checkout clean across tag switches.
+2. Run `sudo systemctl disable --now print_preview.service`. Verify that `systemctl is-active print_preview.service` reports `inactive` and `systemctl is-enabled print_preview.service` reports `disabled`. Both queries return nonzero for these expected states.
+3. Deploy the older tag. Verify `git check-ignore -v .env.preview` still reports a matching rule and `git status --porcelain --ignore-submodules=untracked` is empty before the next deployment.
+
+## Development
+
+[![CodSpeed Badge](https://img.shields.io/endpoint?url=https://codspeed.io/badge.json)](https://codspeed.io/worgarside/led-matrix-controller)
+
+Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyAudio needs PortAudio development headers (`portaudio19-dev` on Debian). The Python and NumPy versions match the Pi deployment; dependency upgrades must retain compatibility with its native matrix bindings.
+
+`make run` starts the controller on the Pi. `make vscode-shortcut-1` starts the controller with the desktop matrix emulator; both use `led_matrix_controller/main.py`. The `rain` target is an alias for `run`, and content selection comes from MQTT.
+
+Unit tests and CodSpeed benchmarks have separate workflows. Both install native dependencies in a container. Unit tests exclude benchmarks. CodSpeed runs only `tests/benchmark`, without coverage or parallel test workers.
+
+Home Assistant discovers the matrix controls and sensors on the MtrxPi device. Enable MQTT discovery with the default `homeassistant/` prefix and birth topic. The controller publishes retained configurations on each broker connection and when Home Assistant announces `online` on `homeassistant/status`. Settings have stable `mtrxpi_<content>_<setting>` unique IDs and default entity IDs. The controller reads retained commands from the setting topics and reports actual values separately under each topic’s `/state` suffix. This preserves saved commands across reconnects.
+
+Use `number.mtrxpi_matrix_brightness` to set brightness from 1% to 100%. The current content sensor reports the displayed ID and its attributes. The content queue sensor reports the number of waiting requests and exposes them by priority in its `queue` attribute. The audio processor publishes the retained value for `sensor.mtrxpi_audio_processor_max_magnitude` while it processes audio.
+
+## Frame tracing
+
+The deployed display controller sends sampled frame traces to Alloy at `http://10.0.0.110:4318/v1/traces`. The release installer loads this default from `led_matrix_controller.service`. The controller’s `.env` can override `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` with a different receiver URL. To disable export on this Pi, remove the endpoint from `.env` and set `UnsetEnvironment=OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` in a `[Service]` drop-in. Direct development runs require an explicit endpoint to enable export. [Private collector and routing](https://github.com/worganisation/infrastructure/blob/main/docs/observability.md#local-application-traces)
+
+In Grafana Explore, select **Application traces** and run `{ resource.service.name = "led-matrix-controller" && name = "matrix.frame" }`. The controller samples the first active frame and at most one active frame every 30 seconds thereafter. It also records each attempt to blank the panel. An idle display can go hours without a frame. The existing MQTT render-progress heartbeat continues during rendering.
+
+Filter on `span.matrix.frame.kind` for `dynamic`, `prepared`, or `blank`. A dynamic trace starts when the renderer requests the content pixels. Its events mark completion of image preparation, upload to the canvas, and the blocking VSync swap. Compare adjacent event timestamps to isolate panel upload cost. Prepared frames mark canvas selection and VSync; blank frames mark canvas clearing and VSync. A successful swap confirms the driver returned, while a physical display fault still requires observation of the panel.
