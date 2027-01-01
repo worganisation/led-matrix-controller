@@ -2,5 +2,17 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "github>worganisation/github-config-files:renovate-default"
+  ],
+  "packageRules": [
+    {
+      "description": "The controller and mypy hooks use Python 3.11. scipy-stubs 1.18 requires Python 3.12.",
+      "matchManagers": [
+        "pep621"
+      ],
+      "matchPackageNames": [
+        "scipy-stubs"
+      ],
+      "allowedVersions": "<1.18.0"
+    }
   ]
 }
