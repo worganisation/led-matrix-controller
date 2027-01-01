@@ -191,6 +191,36 @@ class _Jellyfish:
         gleam = np.sin(u * 13 - t * 4 + k) > _GLEAM_THRESHOLD
         rgb[yy, xx] = np.where(gleam[..., None], self.highlights, self.tails)
 
+    def _glow(
+        self,
+        rgb: GridView,
+        motion: AudioMotion,
+        x: int,
+        y: int,
+        wide: int,
+    ) -> None:
+        """Blend light within the bell's visible radius.
+
+        Args:
+            rgb: Panel colour channels to illuminate in place.
+            motion: Current bass and kick levels.
+            x: Bell centre column.
+            y: Bell rim row.
+            wide: Horizontal bell radius.
+        """
+        radius = wide * 1.7
+        extent = int(radius)
+        center_y = y - 2
+        rows = slice(max(0, center_y - extent), center_y + extent + 1)
+        cols = slice(max(0, x - extent), x + extent + 1)
+
+        distance_sq = (_X[cols] - x) ** 2 + (_Y[rows] - center_y) ** 2
+        glow = np.maximum(0, 1 - distance_sq / radius**2)
+        light = (0.22 + 0.26 * motion.bass + 0.1 * motion.kick) * glow**2
+
+        window = rgb[rows, cols]
+        window[:] = window + (self.colour - window) * light[..., None]
+
     def draw(self, frame: GridView, motion: AudioMotion, cx: float, cy: float) -> None:
         """Contract the bell, propel it upwards and trail the strands behind it.
 
@@ -210,12 +240,8 @@ class _Jellyfish:
             self.size * (0.63 + 0.084 * pulse + 0.16 * motion.kick + 0.05 * motion.bass),
         )
 
-        radius = wide * 1.7
-        glow = np.maximum(0, 1 - ((_X - x) ** 2 + (_Y - y + 2) ** 2) / radius**2)
-        light = (0.22 + 0.26 * motion.bass + 0.1 * motion.kick) * glow**2
         rgb = frame[:, :, :3]
-        rgb[:] = rgb + (self.colour - rgb) * light[..., None]
-
+        self._glow(rgb, motion, x, y, wide)
         self._tentacles(rgb, motion, x, y, wide)
         dy, dx, colours = self._bell(wide, high)
         rgb[y + dy, x + dx] = colours
