@@ -181,9 +181,18 @@ class RainingGrid(Automaton):
         return 0 if self._clearing else self.rain_chance
 
     def teardown(self) -> Generator[None, None, None]:
-        """Clear the simulation until empty or interrupted by another content request."""
+        """Wilt quickly on removal during rain and decay normally as the weather dries.
+
+        Yields:
+            Display ticks until the grid is empty or another request interrupts it.
+        """
+        # Home Assistant targets zero before clearing the queue on dry weather.
+        # The displayed rain chance can still be transitioning when the clear arrives.
+        target = getattr(self.settings["rain_chance"], "target_value", self.rain_chance)
+        fast_decay = self.stop_reason is StopType.CANCEL and target > 0
+
         self._clearing = True
-        frames = iter(self)
+        frames = self._rapid_decay() if fast_decay else iter(self)
 
         try:
             for _ in frames:
@@ -193,6 +202,46 @@ class RainingGrid(Automaton):
         finally:
             frames.close()
             self._clearing = False
+
+            if fast_decay:
+                self.pixels.fill(State.NULL.state)
+                self.durations.fill(0)
+                self.plant_count = 0
+
+    def _rapid_decay(self) -> Generator[None, None, None]:
+        """Wilt from the highest leaf down while the last drops fall.
+
+        Yields:
+            One frame per row plus time for the dying and dead colours.
+        """
+        stage_ticks = max(1, const.seconds_to_ticks(0.15))
+        stages = (
+            (0, State.DYING_PLANT),
+            (stage_ticks, State.DEAD_PLANT),
+            (2 * stage_ticks, State.NULL),
+        )
+
+        rows, cols = np.nonzero(self.pixels >= State.GROWABLE_PLANT.state)
+        # Each row starts wilting one tick after the row above it.
+        age = rows.min(initial=self.height) - rows
+        age[self.pixels[rows, cols] == State.DYING_PLANT.state] = 0
+        age[self.pixels[rows, cols] == State.DEAD_PLANT.state] = stage_ticks
+
+        for _ in range(self.height + 2 * stage_ticks):
+            if self.stop_reason is not StopType.CANCEL:
+                return
+
+            falling = self.pixels[:-1] == State.RAINDROP.state
+            self.pixels[self.pixels < State.GROWABLE_PLANT.state] = State.NULL.state
+            below = self.pixels[1:]
+            below[falling & (below == State.NULL.state)] = State.RAINDROP.state
+
+            for tick, state in stages:
+                changing = age == tick
+                self.pixels[rows[changing], cols[changing]] = state.state
+
+            age += 1
+            yield
 
     def __hash__(self) -> int:
         """Return the hash of the object."""

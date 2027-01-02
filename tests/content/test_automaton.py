@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from itertools import islice
 from queue import Queue
 from threading import Event
 from typing import TYPE_CHECKING
@@ -11,6 +12,7 @@ import pytest
 from content import base
 from content.base import StopType
 from content.raining_grid import RainingGrid, State
+from utils import const
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -107,6 +109,66 @@ def test_worker_exception_reaches_renderer(grid: RainingGrid) -> None:
 
     assert isinstance(error.value.__cause__, ValueError)
     assert not grid._rules_thread.is_alive()
+
+
+def test_remove_wilts_plants_and_drains_rain(grid: RainingGrid) -> None:
+    """Clear a full-height plant and falling rain within a second of display ticks.
+
+    Args:
+        grid: Simulation with positive rainfall.
+    """
+    grid.plant_decay_propagation_speed = const.seconds_to_ticks(300)
+    grid.pixels[:, 0] = State.MATURE_PLANT.state
+    grid.pixels[0, 1] = State.LEAF_1.state
+    grid.pixels[-1, -1] = State.GROWABLE_PLANT.state
+    grid.pixels[0, 5] = State.RAINDROP.state
+    grid.pixels[-1, 6] = State.SPLASHDROP.state
+    grid.plant_count = 2
+    grid.durations[-1, -1] = 100
+
+    grid.stop(StopType.CANCEL)
+    frames = grid.teardown()
+    next(frames)
+    assert grid.pixels[0, 0] == grid.pixels[0, 1] == State.DYING_PLANT.state
+    assert grid.pixels[-1, 0] == State.MATURE_PLANT.state
+    assert grid.pixels[1, 5] == State.RAINDROP.state
+
+    tip = [grid.pixels[0, 0] for _ in islice(frames, const.TICKS_PER_SECOND)]
+    assert State.DEAD_PLANT.state in tip
+    assert len(tip) < const.TICKS_PER_SECOND
+    assert not grid.pixels.any()
+    assert not grid.durations.any()
+    assert grid.plant_count == 0
+    assert grid.effective_rain_chance == pytest.approx(0.025)
+    assert grid.plant_decay_propagation_speed == const.seconds_to_ticks(300)
+
+
+@pytest.mark.parametrize("reason", [StopType.EXPIRED, StopType.CANCEL])
+def test_weather_clear_uses_normal_decay(
+    grid: RainingGrid,
+    reason: StopType,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Respect the zero rain target while the displayed rain is still fading.
+
+    Args:
+        grid: Rain simulation with an isolated young plant.
+        reason: Expiry callback or the weather automation's queue removal.
+        monkeypatch: Set the pending rain target without starting a transition thread.
+    """
+    monkeypatch.setattr(grid.settings["rain_chance"], "target_value", 0, raising=False)
+    grid.pixels[-1, 5] = State.GROWABLE_PLANT.state
+    grid.stop(reason)
+
+    frames = grid.teardown()
+    try:
+        for _ in range(const.TICKS_PER_SECOND):
+            next(frames)
+
+        assert grid.pixels[-1, 5] == State.GROWABLE_PLANT.state
+        assert grid.durations[-1, 5] >= const.TICKS_PER_SECOND
+    finally:
+        frames.close()
 
 
 def test_interrupted_teardown_preserves_new_settings(grid: RainingGrid) -> None:

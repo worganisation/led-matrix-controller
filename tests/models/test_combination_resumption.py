@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from functools import partial
+from itertools import islice
 from threading import RLock
 from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
@@ -11,7 +12,9 @@ import pytest
 from content import Clock, Combination, GifViewer, RainingGrid, Snake, base
 from content.base import StopType
 from content.print_progress import PrintProgress
+from content.raining_grid import State
 from models.matrix import ContentQueue, Matrix
+from utils import const
 
 if TYPE_CHECKING:
     from models.matrix import ContentParameters
@@ -105,6 +108,44 @@ def layer_matrix(monkeypatch: pytest.MonkeyPatch, mqtt_client: MqttClient) -> Ma
                 PrintProgress: {Clock, RainingGrid},
             },
         )
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_remove_rain_over_clock(layer_matrix: Matrix, interrupt: bool) -> None:
+    """Remove the rain layer cleanly even when another request interrupts the wilt.
+
+    Args:
+        layer_matrix: Controller with a disconnected MQTT client.
+        interrupt: Preempt the combination during the first frame of decay.
+    """
+    rain, clock = RainingGrid(priority=10), Clock(priority=15)
+    combination = Combination(content=(clock, rain), priority=10)
+    layer_matrix.register_content(combination, clock, rain)
+    layer_matrix.current_content = combination
+    frames = iter(combination)
+
+    try:
+        next(frames)
+        rain.pixels[:, 0] = State.MATURE_PLANT.state
+        layer_matrix.request_content({"id": rain.id, "priority": None})
+
+        next(frames)
+        assert rain.pixels[0, 0] == State.DYING_PLANT.state
+        assert clock.active
+
+        if interrupt:
+            combination.stop(StopType.PRIORITY, reset_priority=False)
+
+        for _ in islice(frames, const.TICKS_PER_SECOND):
+            assert clock.active
+
+        if not interrupt:
+            assert combination.content_ids == (clock.id,)
+
+        assert not rain.pixels.any()
+        assert rain.effective_rain_chance == rain.rain_chance
+    finally:
+        frames.close()
 
 
 @pytest.mark.parametrize("ending", ["cancel", "expire", "renew", "renew_after_edit"])
