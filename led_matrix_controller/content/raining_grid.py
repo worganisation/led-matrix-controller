@@ -116,6 +116,20 @@ class RainingGrid(Automaton):
 
     plant_count: int = 0
 
+    _clear_plants_pending: bool = field(init=False, default=False, repr=False)
+
+    def _request_plant_clear(self) -> None:
+        """Let the renderer clear plants before it consumes another buffered frame."""
+        self._clear_plants_pending = True
+
+    plants_enabled: Annotated[
+        bool,
+        ParameterSetting(
+            icon="mdi:sprout",
+            value_callbacks={False: _request_plant_clear},
+        ),
+    ] = True
+
     plant_limit: Annotated[
         int,
         ParameterSetting(
@@ -179,6 +193,26 @@ class RainingGrid(Automaton):
     def effective_rain_chance(self) -> float:
         """Suppress new rain during clearing without overwriting configured settings."""
         return 0 if self._clearing else self.rain_chance
+
+    def refresh_content(self) -> Generator[None, None, None]:
+        """Resume rain from the visible drops when the plant switch turns off.
+
+        Yields:
+            A tick with the next rain frame.
+
+        Raises:
+            RuntimeError: If the simulation worker fails or cannot stop.
+        """  # ruff: ignore[docstring-extraneous-exception] — Worker errors propagate through refresh_content.
+        if self._clear_plants_pending:
+            self._clear_plants_pending = False
+            self._stop_rules_thread()
+
+            self.pixels[self.pixels >= State.GROWABLE_PLANT.state] = State.NULL.state
+            self.durations.fill(0)
+            self.plant_count = 0
+            self._start_rules_thread()
+
+        yield from Automaton.refresh_content(self)
 
     def teardown(self) -> Generator[None, None, None]:
         """Wilt quickly on removal during rain and decay normally as the weather dries.
@@ -449,7 +483,7 @@ def move_splashdrop_down(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     State.GROWABLE_PLANT,
     target_slice=(slice(-1, None), slice(1, -1)),
     frequency="splash_speed",
-    predicate=lambda ca: ca.plant_count < ca.plant_limit,
+    predicate=lambda ca: ca.plants_enabled and ca.plant_count < ca.plant_limit,
 )
 def start_plant(ca: RainingGrid, target_slice: TargetSlice) -> MaskGen:
     above_slice = ca.translate_slice(target_slice, vrt=Direction.UP)

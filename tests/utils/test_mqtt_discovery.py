@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, cast
 from unittest.mock import Mock, patch
 
 import pytest
-from content import Clock, Combination
+from content import Clock, Combination, RainingGrid
 from content.audio_visualiser import AudioVisualiser
 from content.base import StopType
 from content.current_print import CurrentPrint
@@ -264,6 +264,41 @@ def test_discovery_preserves_control_contracts(mqtt_client: MqttClient) -> None:
     assert text["value_template"] == "{{ value_json }}"
     assert "mtrxpi_combination_content" not in configs
     assert "mtrxpi_now_playing_track_metadata" not in configs
+
+
+def test_plant_switch_round_trip(mqtt_client: MqttClient) -> None:
+    """Replay a retained plant switch command and report its state to Home Assistant.
+
+    Args:
+        mqtt_client: Disconnected client using real MQTT callback dispatch.
+    """
+    rain = RainingGrid()
+    setting = rain.settings["plants_enabled"]
+    setting.matrix = Mock()
+    setting.subscribe(mqtt_client)
+    paho = cast("Mock", mqtt_client._client)
+    callback = paho.message_callback_add.call_args.args[1]
+
+    register_discovery(mqtt_client, [rain])
+    mqtt_client._on_connect(paho, None, Mock(), Mock(is_failure=False), None)
+    switch_id = "mtrxpi_raining_grid_plants_enabled"
+    config = next(
+        loads(call.args[1])
+        for call in paho.publish.call_args_list
+        if call.args[0] == f"homeassistant/switch/{switch_id}/config"
+    )
+    assert config["default_entity_id"] == f"switch.{switch_id}"
+    assert config["retain"]
+    assert rain.plants_enabled
+
+    message = MQTTMessage(topic=config["command_topic"].encode())
+    message.retain = True
+    for command, enabled in (("payload_off", False), ("payload_on", True)):
+        message.payload = config[command].encode()
+        callback(paho, None, message)
+        assert rain.plants_enabled is enabled
+        assert paho.publish.call_args.args == (config["state_topic"], dumps(enabled))
+        assert paho.publish.call_args.kwargs["retain"]
 
 
 def test_audio_style_commands_round_trip(mqtt_client: MqttClient) -> None:
