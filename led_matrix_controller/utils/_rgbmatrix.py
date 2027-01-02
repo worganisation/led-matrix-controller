@@ -1,6 +1,14 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from numpy import uint8
+    from numpy.typing import NDArray
+    from PIL import Image
 
 try:
     from rgbmatrix import RGBMatrix, RGBMatrixOptions  # type: ignore[import-not-found]
@@ -15,11 +23,6 @@ except ImportError:
     if gethostname() == "mtrxpi":
         raise
 
-    from typing import TYPE_CHECKING
-
-    if TYPE_CHECKING:
-        from PIL import Image
-
     from RGBMatrixEmulator import (
         RGBMatrix,
         RGBMatrixOptions,
@@ -31,7 +34,10 @@ except ImportError:
     )
 
     EMULATED = True
+    _upload = None
 else:
+    from ._matrix_upload import upload_rgba as _upload  # type: ignore[import-not-found]
+
     EMULATED = False
 
 
@@ -66,6 +72,8 @@ class Canvas(ABC):
         """Set the image on the canvas."""
 
 
+upload_rgba: Callable[[Canvas, NDArray[uint8]], None] | None = _upload
+
 __all__ = [
     "Canvas",
     "Color",
@@ -73,4 +81,5 @@ __all__ = [
     "Font",
     "RGBMatrix",
     "RGBMatrixOptions",
+    "upload_rgba",
 ]

@@ -26,6 +26,8 @@ Use Python 3.11 and install the locked dependencies with `uv sync --locked`. PyA
 
 `make run` starts the controller on the Pi. `make vscode-shortcut-1` starts the controller with the desktop matrix emulator; both use `led_matrix_controller/main.py`. The `rain` target is an alias for `run`, and content selection comes from MQTT.
 
+On the Pi, `make install-matrix` builds the RGBA uploader against the same pinned Cython declarations as the driver. Rebuild both together when the driver changes. Dynamic content supplies a contiguous four-channel byte array. The native uploader writes its RGB values directly to the drawing canvas. The desktop emulator and prepared images use Pillow.
+
 Unit tests and CodSpeed benchmarks have separate repository-owned workflows. Both install native dependencies in a Python 3.11 container. Unit tests exclude benchmarks; CodSpeed runs only `tests/benchmark`, without coverage or parallel test workers.
 
 Home Assistant discovers the matrix controls and sensors on the MtrxPi device. Enable MQTT discovery with the default `homeassistant/` prefix and birth topic. The controller publishes retained configurations on each broker connection and when Home Assistant announces `online` on `homeassistant/status`. Settings have stable `mtrxpi_<content>_<setting>` unique IDs and default entity IDs. The controller reads retained commands from the setting topics and reports actual values separately under each topic’s `/state` suffix. This preserves saved commands across reconnects.

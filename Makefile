@@ -51,6 +51,16 @@ install-matrix:
 	git submodule update --init --recursive
 	$(MAKE) -C rpi-rgb-led-matrix/bindings/python build-python PYTHON=$(PYTHON)
 	$(MAKE) -C rpi-rgb-led-matrix/bindings/python install-python PYTHON=$(PYTHON)
+	$(MAKE) build-upload
+
+.PHONY: build-upload
+build-upload:
+	mkdir -p build
+	cython3 --cplus -3 -I rpi-rgb-led-matrix/bindings/python \
+		-o build/_matrix_upload.cpp led_matrix_controller/utils/_matrix_upload.pyx
+	$(CXX) -O3 -std=c++11 -shared -fPIC -I rpi-rgb-led-matrix/include \
+		-I "$(shell $(PYTHON) -c 'import sysconfig; print(sysconfig.get_path("include"))')" \
+		build/_matrix_upload.cpp -o led_matrix_controller/utils/_matrix_upload.so
 
 install-preview:
 	$(CC) -O3 -std=c11 -Wall -Wextra -shared -fPIC led_matrix_controller/print_preview/raster.c -o led_matrix_controller/print_preview/raster.so -lm
