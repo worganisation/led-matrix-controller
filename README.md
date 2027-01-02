@@ -72,6 +72,8 @@ See [Designing audio scenes for 64×64](docs/audio-visuals.md) for a visual comp
 
 Choose a style with `select.mtrxpi_audio_visualiser_style` in Home Assistant or send the corresponding retained JSON string to `/mtrxpi/audio-visualiser/parameter/style`. The controller reports the selected value on `/mtrxpi/audio-visualiser/parameter/style/state`. You can switch during playback. All styles use the same `audio-visualiser` queue entry, draw behind the clock and resume after higher-priority alerts.
 
+Queue [Raining Grid](#raining-grid) and the audio visualiser in either order to layer rain over any style, including Rave. If the clock is running, it sits between the audio scene and the rain. Turn off **Raining Grid: Plants Enabled** for just the drops and splashes, or remove Raining Grid to leave the audio scene playing.
+
 | Home Assistant style | MQTT payload | Response to the microphone or aux input |
 | --- | --- | --- |
 | Spectrum (default) | `"spectrum"` | Maps frequency magnitudes to the configured colour gradient and focal points. |
